@@ -1,38 +1,70 @@
-import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { replyNotice } from "../utils/ui.js";
 import { sendResult } from "../utils/respond.js";
+import path from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
 
-// Files can only be read from inside the folder the bot was started in.
-const BASE_DIR = process.cwd();
+const MAX_FILE_BYTES = 1_000_000;
+
+/** True if `target` sits strictly inside `base` (prevents `../` and prefix bypasses). */
+function isInsideDir(base: string, target: string): boolean {
+  const rel = path.relative(base, target);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
 
 /**
  * `cat <path>`
  * Prints a text file. The path is relative to the bot's working directory and
- * cannot leave it. Secrets in the file are hidden in the output.
+ * cannot leave it (even through symlinks). Secrets in the file are hidden in the output.
  */
 export const cat = async (client: Client, ctx: Context, filePath: string | undefined) => {
   const { message } = ctx;
 
-  if (!filePath) {
-    await message.reply({ content: "[ Enjin ] Missing path." });
+  const target = filePath?.trim();
+  if (!target) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Missing path.");
+    return;
+  }
+
+  if (target.includes("\0")) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
     return;
   }
 
   try {
-    // resolve() turns things like "../../etc/passwd" into a real path so we can check where it ends up.
-    const resolved = path.resolve(BASE_DIR, filePath);
+    const cwd = process.cwd();
+    const resolved = path.resolve(cwd, target);
 
-    if (!resolved.startsWith(BASE_DIR)) {
-      await message.reply("[ Enjin ] Access denied.");
+    // Reject lexical escapes before hitting the filesystem so outside existence isn't leaked.
+    if (!isInsideDir(cwd, resolved)) {
+      await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
       return;
     }
 
-    const content = await readFile(resolved, "utf8");
-    await sendResult(message, content, ctx.secrets, client.token, "js");
+    const realBase = await realpath(cwd);
+    const realTarget = await realpath(resolved);
+
+    if (!isInsideDir(realBase, realTarget)) {
+      await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
+      return;
+    }
+
+    const info = await stat(realTarget);
+    if (!info.isFile()) {
+      await replyNotice(message, ctx.builder, "[ Enjin ] Path is not a regular file.");
+      return;
+    }
+
+    if (info.size > MAX_FILE_BYTES) {
+      await replyNotice(message, ctx.builder, "[ Enjin ] File too large.");
+      return;
+    }
+
+    const content = await readFile(realTarget, "utf8");
+    await sendResult(message, content, ctx.secrets, client.token, "js", ctx.builder);
   } catch (err: unknown) {
-    await sendResult(message, err, ctx.secrets, client.token, "js");
+    await sendResult(message, err, ctx.secrets, client.token, "js", ctx.builder);
   }
 };

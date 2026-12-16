@@ -1,3 +1,4 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { date, flags, hex, str, yn } from "../utils/format.js";
@@ -18,14 +19,21 @@ import type { Context } from "../interface/Context.js";
 export const user = async (client: Client, ctx: Context, input: string | undefined) => {
   const { message } = ctx;
 
-  const id = parseSnowflake(input) ?? message.author.id;
+  const trimmed = input?.trim();
+  const parsed = parseSnowflake(trimmed);
+  if (trimmed && !parsed) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid user id.");
+    return;
+  }
+
+  const id = parsed ?? message.author.id;
 
   let target: User;
   try {
     // force: true skips the cache so banner and accent colour are included.
     target = await client.users.fetch(id, { force: true });
   } catch {
-    await message.reply(`[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
+    await replyNotice(message, ctx.builder, `[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
     return;
   }
 
@@ -50,5 +58,5 @@ export const user = async (client: Client, ctx: Context, input: string | undefin
     .section("Badges")
     .field("Public Flags", flags(target.flags?.toArray() ?? []));
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

@@ -1,3 +1,4 @@
+import { Client } from "discord.js";
 import { js } from "./commands/js.js";
 import { cat } from "./commands/cat.js";
 import { rtt } from "./commands/rtt.js";
@@ -6,11 +7,11 @@ import { iife } from "./commands/iife.js";
 import { role } from "./commands/role.js";
 import { user } from "./commands/user.js";
 import { cache } from "./commands/cache.js";
-import { Client, Events } from "discord.js";
 import { emoji } from "./commands/emoji.js";
 import { guild } from "./commands/guild.js";
 import { shard } from "./commands/shard.js";
 import { shell } from "./commands/shell.js";
+import { replyNotice } from "./utils/ui.js";
 import { invite } from "./commands/invite.js";
 import { member } from "./commands/member.js";
 import { memory } from "./commands/memory.js";
@@ -21,8 +22,10 @@ import { processInfo } from "./commands/process.js";
 import { detectShard } from "./utils/detectShardType.js";
 
 import type { EngineClient } from "./interface/EnjinClient.js";
-import type { EnjinOptions } from "./interface/EnjinOptions.js";
+import type { EnjinBuilder, EnjinOptions } from "./interface/EnjinOptions.js";
 import type { Message, OmitPartialGroupDMChannel, PartialMessage, Snowflake } from "discord.js";
+
+const VALID_BUILDERS = new Set<EnjinBuilder>(["legacy", "embed", "container"]);
 
 /**
  * Enjin is the entry point of the package.
@@ -41,6 +44,8 @@ class Enjin {
   private react: boolean;
   /** The emoji used for that reaction. */
   private reactEmoji: string;
+  /** UI rendering mode used for responses. */
+  private builder: EnjinBuilder;
 
   constructor(
     public client: Client,
@@ -48,25 +53,39 @@ class Enjin {
   ) {
     // Fail early with a clear message if the setup is wrong.
     if (!(client instanceof Client)) throw new TypeError("[ Enjin ] Client must be an instance of Discord.js Client");
-    if (!Array.isArray(options.owners)) throw new TypeError("[ Enjin ] Owners must be an array of Snowflake IDs");
+    if (!options || typeof options !== "object") throw new TypeError("[ Enjin ] Options must be an object");
     if (!options.owners) throw new Error("[ Enjin ] Owners not provided.");
-    if (!options.secrets || !Array.isArray(options.secrets)) options.secrets = [];
+    if (!Array.isArray(options.owners)) throw new TypeError("[ Enjin ] Owners must be an array of Snowflake IDs");
+    if (!options.owners.every((id) => typeof id === "string" && id.trim().length > 0)) {
+      throw new TypeError("[ Enjin ] Owners must be non-empty Snowflake ID strings");
+    }
+    if (options.builder !== undefined && !VALID_BUILDERS.has(options.builder)) {
+      throw new TypeError("[ Enjin ] Builder must be 'legacy', 'embed', or 'container'");
+    }
+
+    const secrets = Array.isArray(options.secrets) ? [...options.secrets] : [];
+    const normalizedAliases =
+      Array.isArray(options.aliases) ? options.aliases.map((alias) => alias.trim()).filter(Boolean) : [];
     // No aliases given -> fall back to "enjin". Set() removes duplicates.
-    options.aliases =
-      this.options.aliases && this.options.aliases.length > 0 ? [...new Set(this.options.aliases)] : ["enjin"];
+    const aliases = normalizedAliases.length > 0 ? [...new Set(normalizedAliases)] : ["enjin"];
+    const builder = options.builder ?? "legacy";
+
+    this.options = {
+      ...options,
+      aliases,
+      secrets,
+      builder,
+    };
 
     // Work out once how the bot is sharded and stash it on the client for the commands to use.
     const engineClient = client as EngineClient;
     if (!engineClient.__Enjin) engineClient.__Enjin = detectShard(client);
 
-    this.owners = options.owners;
+    this.owners = [...options.owners];
     this.process = [process];
     this.react = options.react ?? true;
-    this.reactEmoji = options.reactEmoji && options.reactEmoji.length > 0 ? options.reactEmoji : "✅";
-
-    // The bot token is always treated as a secret. If the client is not logged in yet, wait until it is.
-    if (client.isReady()) this.options.secrets?.push(client.token);
-    else client.once(Events.ClientReady, (c) => this.options.secrets?.push(c.token));
+    this.reactEmoji = options.reactEmoji?.trim() ? options.reactEmoji : "✅";
+    this.builder = builder;
   }
 
   /**
@@ -76,13 +95,13 @@ class Enjin {
    */
   private async resolveInput(message: Message, input: string): Promise<string> {
     if (input.trim()) return input;
-    if (!message.reference?.messageId) return input;
+    if (!message.reference?.messageId) return "";
 
     try {
       const referenced = await message.fetchReference();
-      return referenced.content || input;
+      return referenced.content || "";
     } catch {
-      return input;
+      return "";
     }
   }
 
@@ -106,8 +125,8 @@ class Enjin {
     const prefix = this.options.prefix ?? "";
 
     if (!message.content.startsWith(prefix)) return;
-    // Security check: only owners go past this line.
-    if (!this.owners.includes(message.author.id)) return;
+    // Security check: webhooks are never owners, and only configured owners go past this line.
+    if (message.webhookId || !this.owners.includes(message.author.id)) return;
 
     // Message format is: <prefix><alias> <engine> <input>
     // Example: "!enjin js 1 + 1" -> alias "enjin", engine "js", input "1 + 1".
@@ -123,109 +142,118 @@ class Enjin {
 
     // First word must be one of our aliases, otherwise it is somebody else's command.
     if (!command || !this.options.aliases?.includes(command)) return;
-    const ctx = { message, secrets: this.options.secrets };
-
-    // Just the alias with nothing after it -> show the status overview.
-    if (!engine) {
-      await Default(this.client, ctx);
-      return;
-    }
-
-    const input = await this.resolveInput(message, rawInput);
+    const ctx = { message, secrets: this.options.secrets, builder: this.builder };
 
     // Becomes false for unknown engines so we don't react with a checkmark to them.
     let handled = true;
 
     try {
-      // Each case is one engine. Several names can point to the same one.
-      switch (engine) {
-        case "js":
-        case "javascript":
-          await js(this.client, ctx, input);
-          break;
+      if (!engine) {
+        // Just the alias with nothing after it -> show the status overview.
+        await Default(this.client, ctx);
+      } else {
+        const input = await this.resolveInput(message, rawInput);
 
-        case "iife":
-          await iife(this.client, ctx, input);
-          break;
+        // Each case is one engine. Several names can point to the same one.
+        switch (engine.toLowerCase()) {
+          case "js":
+          case "javascript":
+            await js(this.client, ctx, input);
+            break;
 
-        case "sh":
-        case "bash":
-        case "ps":
-        case "powershell":
-        case "shell":
-        case "zsh":
-        case "exec":
-          await shell(this.client, ctx, input);
-          break;
+          case "iife":
+            await iife(this.client, ctx, input);
+            break;
 
-        case "curl":
-          await curl(this.client, ctx, input);
-          break;
+          case "sh":
+          case "bash":
+          case "ps":
+          case "powershell":
+          case "shell":
+          case "zsh":
+          case "exec":
+            await shell(this.client, ctx, input);
+            break;
 
-        case "cat":
-          await cat(this.client, ctx, input);
-          break;
+          case "curl":
+            await curl(this.client, ctx, input);
+            break;
 
-        case "shard":
-        case "cluster":
-          await shard(this.client, ctx, input);
-          break;
+          case "cat":
+            await cat(this.client, ctx, input);
+            break;
 
-        case "rtt":
-          await rtt(this.client, ctx);
-          break;
+          case "shard":
+          case "cluster":
+            await shard(this.client, ctx, input);
+            break;
 
-        case "guild":
-        case "server":
-          await guild(this.client, ctx, input);
-          break;
+          case "rtt":
+            await rtt(this.client, ctx);
+            break;
 
-        case "channel":
-          await channel(this.client, ctx, input);
-          break;
+          case "guild":
+          case "server":
+            await guild(this.client, ctx, input);
+            break;
 
-        case "emoji":
-          await emoji(this.client, ctx, input);
-          break;
+          case "channel":
+            await channel(this.client, ctx, input);
+            break;
 
-        case "invite":
-          await invite(this.client, ctx, input);
-          break;
+          case "emoji":
+            await emoji(this.client, ctx, input);
+            break;
 
-        case "user":
-          await user(this.client, ctx, input);
-          break;
+          case "invite":
+            await invite(this.client, ctx, input);
+            break;
 
-        case "member":
-          await member(this.client, ctx, input);
-          break;
+          case "user":
+            await user(this.client, ctx, input);
+            break;
 
-        case "role":
-          await role(this.client, ctx, input);
-          break;
+          case "member":
+            await member(this.client, ctx, input);
+            break;
 
-        case "memory":
-        case "mem":
-          await memory(this.client, ctx);
-          break;
+          case "role":
+            await role(this.client, ctx, input);
+            break;
 
-        case "cache":
-          await cache(this.client, ctx);
-          break;
+          case "memory":
+          case "mem":
+            await memory(this.client, ctx);
+            break;
 
-        case "process":
-        case "proc":
-          await processInfo(this.client, ctx);
-          break;
+          case "cache":
+            await cache(this.client, ctx);
+            break;
 
-        case "help":
-          await message.reply(`[ Enjin ] Available Options: ${Commands.map((t) => `\`${t}\``).join(", ")}`);
-          break;
+          case "process":
+          case "proc":
+            await processInfo(this.client, ctx);
+            break;
 
-        default:
-          handled = false;
-          await message.reply(`[ Enjin ] Available Options: ${Commands.map((t) => `\`${t}\``).join(", ")}`);
-          break;
+          case "help":
+            await replyNotice(
+              message,
+              this.builder,
+              `[ Enjin ] Available Options: ${Commands.map((t) => `\`${t}\``).join(", ")}`,
+              "Enjin Commands"
+            );
+            break;
+
+          default:
+            handled = false;
+            await replyNotice(
+              message,
+              this.builder,
+              `[ Enjin ] Available Options: ${Commands.map((t) => `\`${t}\``).join(", ")}`,
+              "Enjin Commands"
+            );
+            break;
+        }
       }
 
       // Success reaction. Ignore errors (missing permission, message deleted...).
@@ -235,9 +263,10 @@ class Enjin {
     } catch (err: unknown) {
       // Anything an engine did not catch itself ends up here.
       console.error("[ Enjin ] ", err);
-      await message.reply("[ Enjin ] Eval execution failed.");
+      await replyNotice(message, this.builder, "[ Enjin ] Eval execution failed.").catch(() => {});
     }
   }
 }
 
 export { Enjin };
+export type { EnjinBuilder, EnjinOptions };

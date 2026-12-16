@@ -1,7 +1,18 @@
 import { TextReport } from "../class/TextReport.js";
+import { ENJIN_ACCENT_COLOR } from "../utils/ui.js";
 import pkg from "../../package.json" with { type: "json" };
 import { DateFormatting } from "../utils/DateFormatting.js";
-import { GatewayIntentBits, IntentsBitField, version as djsVersion } from "discord.js";
+import {
+  ContainerBuilder,
+  EmbedBuilder,
+  GatewayIntentBits,
+  IntentsBitField,
+  MessageFlags,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  TextDisplayBuilder,
+  version as djsVersion,
+} from "discord.js";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
@@ -27,7 +38,6 @@ export const Default = async (client: Client, ctx: Context) => {
   // Uptime is shown as a Discord timestamp, so work out when the process started.
   const now = Date.now();
   const processStart = now - process.uptime() * 1000;
-  const botReady = client.readyAt?.getTime() ?? now;
 
   // Raw numbers are in bytes / microseconds, converted to MB / ms below.
   const mem = process.memoryUsage();
@@ -36,7 +46,7 @@ export const Default = async (client: Client, ctx: Context) => {
   const rss = (mem.rss / 1024 / 1024).toFixed(1);
   const heapUsed = (mem.heapUsed / 1024 / 1024).toFixed(1);
   const heapTotal = (mem.heapTotal / 1024 / 1024).toFixed(1);
-  const heapPct = ((mem.heapUsed / mem.heapTotal) * 100).toFixed(1);
+  const heapPct = mem.heapTotal > 0 ? ((mem.heapUsed / mem.heapTotal) * 100).toFixed(1) : "0.0";
 
   const cpuUser = (cpu.user / 1000).toFixed(1);
   const cpuSys = (cpu.system / 1000).toFixed(1);
@@ -44,7 +54,9 @@ export const Default = async (client: Client, ctx: Context) => {
   const shardTypeLabel = { hybrid: "Hybrid", djs: "DJS", none: "None" } as const;
   const shardType = shardTypeLabel[meta?.shardType ?? "none"];
   const shardCount =
-    meta?.shardType === "none" ? "1 (Single Shard By Default)" : String(client.options.shardCount ?? 1);
+    meta?.shardType === "hybrid" ? String(meta.cluster?.info?.TOTAL_SHARDS ?? client.options.shardCount ?? 1)
+    : meta?.shardType === "djs" ? String(client.shard?.count ?? client.options.shardCount ?? 1)
+    : "1 (Single Shard By Default)";
 
   // When sharded, ask every shard / cluster for its numbers and add them up.
   // They stay null on a single process, and the report falls back to the local cache.
@@ -71,7 +83,7 @@ export const Default = async (client: Client, ctx: Context) => {
     }
   } catch (err: unknown) {
     // Shards may not be ready yet. Not worth failing the whole report over.
-    console.log(err);
+    console.error("[ Enjin ] ", err);
   }
 
   // "GuildMembers: Enabled | GuildPresences: Disabled | ..."
@@ -79,33 +91,83 @@ export const Default = async (client: Client, ctx: Context) => {
     " | "
   );
 
+  const uptimeText = DateFormatting.relative(processStart);
+  const readyText = client.readyAt ? DateFormatting.relative(client.readyAt) : "Not ready";
+  const pingText = client.ws.ping >= 0 ? `${client.ws.ping} ms` : "N/A";
+  const memText = `${rss} MB RSS | Heap ${heapUsed}/${heapTotal} MB (${heapPct}%)`;
+  const cpuText = `${cpuUser} ms user | ${cpuSys} ms sys`;
+  const guildsText =
+    globalGuilds !== null ? `${globalGuilds} (global cache)` : `${client.guilds.cache.size} (local cache)`;
+  const usersText = globalUsers !== null ? `${globalUsers} (global cache)` : `${client.users.cache.size} (local cache)`;
+
+  const builder = ctx.builder ?? "legacy";
+
+  if (builder === "embed") {
+    const embed = new EmbedBuilder()
+      .setColor(ENJIN_ACCENT_COLOR)
+      .setTitle(`Enjin v${version}`)
+      .setDescription(`Node ${process.version} | discord.js ${djsVersion} | ${process.platform} (PID ${process.pid})`)
+      .addFields(
+        { name: "Uptime", value: uptimeText, inline: true },
+        { name: "Ready", value: readyText, inline: true },
+        { name: "WS Ping", value: pingText, inline: true },
+        { name: "Memory", value: memText, inline: false },
+        { name: "CPU", value: cpuText, inline: true },
+        { name: "Sharding", value: `${shardType} (${shardCount})`, inline: true },
+        { name: "Cache", value: `Guilds: ${guildsText} | Users: ${usersText}`, inline: false },
+        { name: "Intents", value: intentInfo, inline: false }
+      );
+
+    await message.reply({ embeds: [embed] });
+    return;
+  }
+
+  if (builder === "container") {
+    const container = new ContainerBuilder()
+      .setAccentColor(ENJIN_ACCENT_COLOR)
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `### Enjin v${version}\n-# Node ${process.version} | discord.js ${djsVersion} | OS ${process.platform} | PID ${process.pid} | PPID ${process.ppid}`
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `Uptime: ${uptimeText}\nReady: ${readyText}\nWS Ping: ${pingText}\nMemory: ${memText}\nCPU: ${cpuText}`
+        )
+      )
+      .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `Sharding: ${shardType} (${shardCount})\nGuilds: ${guildsText}\nUsers: ${usersText}\nIntents: ${intentInfo}`
+        )
+      );
+
+    await message.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    return;
+  }
+
   const report = new TextReport()
     .line(`Enjin v${version}`)
     .line(`Node ${process.version} • discord.js ${djsVersion}`)
     .line(`OS ${process.platform} • PID ${process.pid} • PPID ${process.ppid}`)
     .blank()
 
-    .line(`Uptime: ${DateFormatting.relative(processStart)}`)
-    .line(`Ready: ${DateFormatting.relative(botReady)}`)
-    .line(`WS Ping: ${client.ws.ping} ms`)
+    .line(`Uptime: ${uptimeText}`)
+    .line(`Ready: ${readyText}`)
+    .line(`WS Ping: ${pingText}`)
     .blank()
 
-    .line(`Memory: ${rss} MB RSS | Heap ${heapUsed}/${heapTotal} MB (${heapPct}%)`)
-    .line(`CPU: ${cpuUser} ms user | ${cpuSys} ms sys`)
+    .line(`Memory: ${memText}`)
+    .line(`CPU: ${cpuText}`)
     .blank()
 
     .line(`Sharding Type: ${shardType}`)
     .line(`Shard Count: ${shardCount}`)
     .blank()
 
-    .line(
-      globalGuilds !== null ?
-        `Guilds: ${globalGuilds} (global cache)`
-      : `Guilds: ${client.guilds.cache.size} (local cache)`
-    )
-    .line(
-      globalUsers !== null ? `Users: ${globalUsers} (global cache)` : `Users: ${client.users.cache.size} (local cache)`
-    )
+    .line(`Guilds: ${guildsText}`)
+    .line(`Users: ${usersText}`)
     .blank()
 
     .line(`Intents: ${intentInfo}`);

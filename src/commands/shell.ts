@@ -1,6 +1,9 @@
-import { spawn } from "node:child_process";
+import { replyNotice } from "../utils/ui.js";
+import { sanitize } from "../utils/sanitize.js";
 import { CodeBlock } from "../utils/codeBlock.js";
 import { Paginator } from "../utils/paginator.js";
+import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
@@ -13,45 +16,47 @@ const HARD_TIMEOUT = 60_000;
  * Runs a command in your default shell and streams the output into a message
  * that updates live. Press Stop to kill it.
  *
- * Uses `process.env.SHELL`, or PowerShell on Windows.
+ * Uses `process.env.SHELL`, or PowerShell on Windows (falling back to `/bin/sh` on POSIX).
  */
-export const shell = async (_client: Client, ctx: Context, rawCode: string | undefined) => {
+export const shell = async (client: Client, ctx: Context, rawCode: string | undefined) => {
   const { message } = ctx;
 
-  if (!rawCode) {
-    await message.reply({ content: "[ Enjin ] Missing command." });
+  if (!rawCode?.trim()) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Missing command.");
     return;
   }
 
-  const shellPath = process.env.SHELL || (process.platform === "win32" ? "powershell" : null);
-
-  if (!shellPath) {
-    await message.reply("Sorry, we are not able to find your default shell.\nPlease set `process.env.SHELL`.");
-    return;
-  }
+  const isWin = process.platform === "win32";
+  const shellPath = isWin ? process.env.SHELL || "powershell" : process.env.SHELL || "/bin/sh";
+  const isPowerShell = /(?:^|[/\\])(powershell|pwsh)(?:\.exe)?$/i.test(shellPath);
 
   const parsed = CodeBlock.parse(rawCode);
-  let code = parsed?.content ?? rawCode;
-
-  // Small convenience for Windows: swap the most common unix commands for their PowerShell names.
-  if (process.platform === "win32") {
-    code = code
-      .replace(/\bls\b/g, "Get-ChildItem")
-      .replace(/\bcat\b/g, "Get-Content")
-      .replace(/\bpwd\b/g, "Get-Location");
+  const code = (parsed?.content ?? rawCode).trim();
+  if (!code) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Missing command.");
+    return;
   }
 
-  // Streaming paginator: the Stop button calls kill() on the process below.
-  const paginator = new Paginator(message, undefined, "sh", 1900, () => kill(proc));
+  let proc: ChildProcessWithoutNullStreams | null = null;
+
+  // Streaming paginator: redacts secrets/token and lets Stop kill the process.
+  const paginator = new Paginator(
+    message,
+    undefined,
+    "sh",
+    1900,
+    () => kill(proc),
+    600000,
+    (text) => sanitize(text, ctx.secrets, client.token),
+    ctx.builder ?? "legacy"
+  );
   await paginator.init();
 
   paginator.append(`$ ${code}\n`);
 
-  const proc = spawn(
-    shellPath,
-    process.platform === "win32" ? ["-NoProfile", "-NonInteractive", "-Command", code] : ["-c", code],
-    { stdio: "pipe" }
-  );
+  proc = spawn(shellPath, isPowerShell ? ["-NoProfile", "-NonInteractive", "-Command", code] : ["-c", code], {
+    stdio: "pipe",
+  });
 
   // Safety net, see HARD_TIMEOUT.
   const timeout = setTimeout(() => {
@@ -64,13 +69,13 @@ export const shell = async (_client: Client, ctx: Context, rawCode: string | und
 
   // Errors are tagged so they stand out from normal output.
   proc.stderr.on("data", (d: Buffer) => {
-    paginator.append(`[stderr]${d.toString()}`);
+    paginator.append(`[stderr] ${d.toString()}`);
   });
 
   // Normal end: show the exit code and remove the Stop button.
-  proc.on("close", (code) => {
+  proc.on("close", (exitCode) => {
     clearTimeout(timeout);
-    paginator.append(`\n[status] process exited with code ${code}`);
+    paginator.append(`\n[status] process exited with code ${exitCode}`);
     paginator.markProcessKilled();
   });
 
@@ -82,11 +87,13 @@ export const shell = async (_client: Client, ctx: Context, rawCode: string | und
   });
 };
 
-/** Stops the process. Windows has no signals, so PowerShell is used to end it. */
-function kill(proc: ReturnType<typeof spawn>) {
+/** Stops the process tree cleanly on both Windows and POSIX. */
+function kill(proc: ChildProcessWithoutNullStreams | null) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+
   if (process.platform === "win32" && proc.pid) {
-    spawn("powershell", ["-Command", `Stop-Process -Id ${proc.pid} -Force`], { stdio: "ignore" });
+    spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
   } else {
-    proc.kill("SIGINT");
+    proc.kill("SIGTERM");
   }
 }

@@ -46,7 +46,7 @@ const collectCounts = (client: Client): CacheCounts => {
     threads: 0,
     dmChannels: 0,
     commands: client.application?.commands.cache.size ?? 0,
-    voiceAdapters: client.voice.adapters.size,
+    voiceAdapters: client.voice?.adapters?.size ?? 0,
     members: 0,
     roles: 0,
     stickers: 0,
@@ -80,7 +80,7 @@ const collectCounts = (client: Client): CacheCounts => {
     if (channel.isThread()) counts.threads++;
     if (channel.isDMBased()) counts.dmChannels++;
 
-    if ("messages" in channel) {
+    if ("messages" in channel && channel.messages?.cache) {
       counts.messages += channel.messages.cache.size;
       for (const msg of channel.messages.cache.values()) counts.reactions += msg.reactions.cache.size;
     }
@@ -91,16 +91,84 @@ const collectCounts = (client: Client): CacheCounts => {
 
 /** Adds up a list of per-shard counts into one total. */
 function sum(all: CacheCounts[]): CacheCounts {
-  const total = { ...all[0] } as CacheCounts;
-  for (const key of Object.keys(total) as (keyof CacheCounts)[]) {
-    total[key] = all.reduce((acc, item) => acc + item[key], 0);
+  const total: CacheCounts = {
+    guilds: 0,
+    users: 0,
+    channels: 0,
+    emojis: 0,
+    threads: 0,
+    dmChannels: 0,
+    commands: 0,
+    voiceAdapters: 0,
+    members: 0,
+    roles: 0,
+    stickers: 0,
+    presences: 0,
+    voiceStates: 0,
+    invites: 0,
+    bans: 0,
+    scheduledEvents: 0,
+    stageInstances: 0,
+    autoModRules: 0,
+    messages: 0,
+    reactions: 0,
+  };
+
+  for (const item of all) {
+    total.guilds += item.guilds;
+    total.users += item.users;
+    total.channels += item.channels;
+    total.emojis += item.emojis;
+    total.threads += item.threads;
+    total.dmChannels += item.dmChannels;
+    total.commands += item.commands;
+    total.voiceAdapters += item.voiceAdapters;
+    total.members += item.members;
+    total.roles += item.roles;
+    total.stickers += item.stickers;
+    total.presences += item.presences;
+    total.voiceStates += item.voiceStates;
+    total.invites += item.invites;
+    total.bans += item.bans;
+    total.scheduledEvents += item.scheduledEvents;
+    total.stageInstances += item.stageInstances;
+    total.autoModRules += item.autoModRules;
+    total.messages += item.messages;
+    total.reactions += item.reactions;
   }
+
   return total;
+}
+
+/** Total count of cached objects in one CacheCounts snapshot. */
+function countTotal(c: CacheCounts): number {
+  return (
+    c.guilds
+    + c.users
+    + c.channels
+    + c.emojis
+    + c.threads
+    + c.dmChannels
+    + c.commands
+    + c.voiceAdapters
+    + c.members
+    + c.roles
+    + c.stickers
+    + c.presences
+    + c.voiceStates
+    + c.invites
+    + c.bans
+    + c.scheduledEvents
+    + c.stageInstances
+    + c.autoModRules
+    + c.messages
+    + c.reactions
+  );
 }
 
 /** Adds the count rows to a report section. Reused for the local and the global view. */
 function addCounts(report: InfoReport, c: CacheCounts) {
-  const total = Object.values(c).reduce((a, b) => a + b, 0);
+  const total = countTotal(c);
 
   report
     .section("Client Cache")
@@ -168,17 +236,18 @@ export const cache = async (client: Client, ctx: Context) => {
     .field("Sweepers Configured", list(Object.keys(client.options.sweepers ?? {})));
 
   // Combine every shard / cluster when sharding is in use.
+  const unit = meta?.shardType === "hybrid" ? "Cluster" : "Shard";
   try {
     let all: CacheCounts[] | null = null;
 
     if (meta?.cluster) all = await meta.cluster.broadcastEval(collectCounts);
     else if (client.shard) all = await client.shard.broadcastEval(collectCounts);
 
-    if (all && all.length > 1) {
-      const unit = meta?.shardType === "hybrid" ? "Cluster" : "Shard";
+    const valid = all?.filter((c): c is CacheCounts => Boolean(c)) ?? [];
 
+    if (valid.length > 1) {
       report.section(`All ${unit}s Combined`);
-      const total = sum(all);
+      const total = sum(valid);
       report
         .field("Guilds", num(total.guilds))
         .field("Users", num(total.users))
@@ -188,7 +257,7 @@ export const cache = async (client: Client, ctx: Context) => {
         .field("Reactions", num(total.reactions));
 
       report.section(`Per ${unit}`);
-      all.forEach((c, i) => {
+      valid.forEach((c, i) => {
         report.field(
           `${unit} #${i}`,
           `${num(c.guilds)} guilds | ${num(c.users)} users | ${num(c.members)} members | ${num(c.messages)} msgs`
@@ -196,8 +265,8 @@ export const cache = async (client: Client, ctx: Context) => {
       });
     }
   } catch (err: unknown) {
-    report.section("All Shards Combined").field("Error", err instanceof Error ? err.message : String(err));
+    report.section(`All ${unit}s Combined`).field("Error", err instanceof Error ? err.message : String(err));
   }
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

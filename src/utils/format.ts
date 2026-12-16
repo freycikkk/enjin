@@ -68,7 +68,7 @@ export function date(value: Date | number | null | undefined): string {
   if (value === null || value === undefined) return "N/A";
 
   const ms = value instanceof Date ? value.getTime() : value;
-  if (!Number.isFinite(ms)) return "N/A";
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return "N/A";
 
   const iso = new Date(ms).toISOString().replace("T", " ").slice(0, 19);
   const diff = Date.now() - ms;

@@ -46,6 +46,7 @@ const enjin = new Enjin(client, {
   prefix: '!',
   aliases: ['enjin', 'debug'],
   secrets: ['SENSITIVE_VALUE'],
+  builder: 'legacy',  // 'legacy' | 'embed' | 'container'
   react: true,        // set to false to disable reacting entirely
   reactEmoji: '✅',    // custom emoji used on a successful run
 });

@@ -1,11 +1,12 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { parseSnowflake } from "../utils/snowflake.js";
-import { cacheSize, read, readBool, readNum, readStr } from "../utils/access.js";
 import { ChannelType, ForumLayoutType, SortOrderType, VideoQualityMode } from "discord.js";
 import { clip, date, duration, enumName, flags, list, num, str, yn } from "../utils/format.js";
+import { cacheSize, isUnknownArray, read, readBool, readNum, readStr } from "../utils/access.js";
 
-import type { Client } from "discord.js";
+import type { Channel, Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
 
 /**
@@ -21,9 +22,17 @@ import type { Context } from "../interface/Context.js";
 export const channel = async (client: Client, ctx: Context, input: string | undefined) => {
   const { message } = ctx;
 
+  const trimmed = input?.trim();
   // In a link like /channels/GUILD/CHANNEL/MESSAGE the channel is the 2nd id.
-  const isLink = input?.includes("/channels/");
-  const id = parseSnowflake(input, isLink ? 1 : 0) ?? message.channelId;
+  // DM links (/channels/@me/CHANNEL/MESSAGE) only have a channel id at index 0.
+  const isGuildLink = trimmed?.includes("/channels/") && !trimmed.includes("/channels/@me/");
+  const parsed = parseSnowflake(trimmed, isGuildLink ? 1 : 0);
+  if (trimmed && !parsed) {
+    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid channel id.");
+    return;
+  }
+
+  const id = parsed ?? message.channelId;
 
   let target = client.channels.cache.get(id);
 
@@ -36,7 +45,7 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
   }
 
   if (!target) {
-    await message.reply("[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
     return;
   }
 
@@ -82,6 +91,10 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
 
   // Threads
   if ("archived" in target) {
+    const rawAppliedTags = read(target, "appliedTags");
+    const appliedTags =
+      isUnknownArray(rawAppliedTags) ? rawAppliedTags.filter((tag): tag is string => typeof tag === "string") : [];
+
     report
       .section("Thread")
       .field("Archived", yn(readBool(target, "archived")))
@@ -93,12 +106,12 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
       .field("Total Sent", num(readNum(target, "totalMessageSent")))
       .field("Members", num(readNum(target, "memberCount")))
       .field("Invitable", yn(readBool(target, "invitable")))
-      .field("Applied Tags", list((read(target, "appliedTags") as string[] | undefined) ?? []));
+      .field("Applied Tags", list(appliedTags));
   }
 
   // Forum / media channels
   const tags = read(target, "availableTags");
-  if (Array.isArray(tags)) {
+  if (isUnknownArray(tags)) {
     const layout = readNum(target, "defaultForumLayout");
     const sort = readNum(target, "defaultSortOrder");
     const reaction = read(target, "defaultReactionEmoji");
@@ -129,7 +142,7 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
 
   report.section("Bot Permissions").field("In This Channel", botPermissions(client, target));
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** Channel flag names (pinned thread, require tag...) if the channel has any. */
@@ -152,13 +165,12 @@ function archiveMinutes(minutes: number | undefined): string {
 }
 
 /** What the bot itself is allowed to do in this channel. */
-function botPermissions(client: Client, target: unknown): string {
-  const permissionsFor = read(target, "permissionsFor");
-  if (typeof permissionsFor !== "function" || !client.user) return "N/A";
+function botPermissions(client: Client, target: Channel): string {
+  if (target.isDMBased() || !client.user) return "N/A";
 
   try {
-    const perms = permissionsFor.call(target, client.user) as { toArray?: () => string[] } | null;
-    const names = perms?.toArray?.() ?? [];
+    const perms = target.permissionsFor(client.user);
+    const names = perms?.toArray() ?? [];
     return names.length ? `${names.length} (${flags(names, 40)})` : "None / not visible";
   } catch {
     return "N/A";

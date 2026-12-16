@@ -8,9 +8,21 @@
  * missing.
  */
 
+function isRecord(obj: unknown): obj is Record<string, unknown> {
+  return obj !== null && obj !== undefined && typeof obj === "object";
+}
+
+export function isMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  return value instanceof Map;
+}
+
+export function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 export function read(obj: unknown, key: string): unknown {
-  if (obj === null || obj === undefined || typeof obj !== "object") return undefined;
-  return (obj as Record<string, unknown>)[key];
+  if (!isRecord(obj)) return undefined;
+  return obj[key];
 }
 
 export function readStr(obj: unknown, key: string): string | undefined {
@@ -32,5 +44,5 @@ export function readBool(obj: unknown, key: string): boolean | undefined {
 export function cacheSize(obj: unknown, key: string): number | undefined {
   const manager = read(obj, key);
   const cache = read(manager, "cache");
-  return cache instanceof Map ? cache.size : undefined;
+  return isMap(cache) ? cache.size : undefined;
 }

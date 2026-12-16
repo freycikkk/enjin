@@ -7,7 +7,7 @@ import { defineConfig, globalIgnores } from "eslint/config";
 import js from "@eslint/js";
 
 export default defineConfig([
-  globalIgnores(["app", "electron", "out"]),
+  globalIgnores(["dist", "app", "electron", "out"]),
   {
     files: ["**/*.{ts,tsx}"],
     rules: {
@@ -18,8 +18,8 @@ export default defineConfig([
     },
     plugins: { custom: { rules: { arrangeImports: sortImportsByLength } } },
     languageOptions: {
-      ecmaVersion: 2020,
-      globals: globals.browser,
+      ecmaVersion: 2022,
+      globals: globals.node,
       parserOptions: { ecmaVersion: "latest", ecmaFeatures: { jsx: true }, sourceType: "module" },
     },
     extends: [

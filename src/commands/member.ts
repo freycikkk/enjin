@@ -1,3 +1,4 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { snowflakeTime } from "../utils/snowflake.js";
@@ -27,7 +28,7 @@ export const member = async (client: Client, ctx: Context, input: string | undef
   const userId = ids[1];
 
   if (!guildId || !userId) {
-    await message.reply("[ Enjin ] Usage: `member <guildId> <userId>`");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Usage: `member <guildId> <userId>`");
     return;
   }
 
@@ -35,13 +36,15 @@ export const member = async (client: Client, ctx: Context, input: string | undef
   try {
     guild = client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId));
   } catch {
-    await message.reply("[ Enjin ] Guild not found. The bot has to be in it.");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Guild not found. The bot has to be in it.");
     return;
   }
 
   const target = await guild.members.fetch({ user: userId, force: true }).catch(() => null);
   if (!target) {
-    await message.reply(
+    await replyNotice(
+      message,
+      ctx.builder,
       `[ Enjin ] Member not found in ${guild.name}.\nUser id created: ${date(snowflakeTime(userId))}`
     );
     return;
@@ -105,5 +108,5 @@ export const member = async (client: Client, ctx: Context, input: string | undef
     .field("Kickable", yn(target.kickable))
     .field("Bannable", yn(target.bannable));
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

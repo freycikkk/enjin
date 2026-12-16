@@ -1,10 +1,11 @@
-import util from "node:util";
 import { Chunking } from "./Chunking.js";
 import { sanitize } from "./sanitize.js";
-import { Paginator } from "./paginator.js";
+import { Paginator, escapeCodeBlock } from "./paginator.js";
+import util from "node:util";
 
 import type { Message } from "discord.js";
 import type { InfoReport } from "../class/InfoReport.js";
+import type { EnjinBuilder } from "../interface/EnjinOptions.js";
 
 // Settings for util.inspect: print everything, no depth or array length cutoff.
 const INSPECT_OPTIONS = {
@@ -31,11 +32,12 @@ export async function sendResult(
   value: unknown,
   secrets: string[] | undefined,
   token: string | null | undefined,
-  lang = "js"
+  lang = "js",
+  builder: EnjinBuilder = "legacy"
 ) {
-  const sanitized = sanitize(stringify(value), secrets, token);
+  const sanitized = escapeCodeBlock(sanitize(stringify(value), secrets, token));
   const pages = Chunking(sanitized);
-  const paginator = new Paginator(message, pages, lang);
+  const paginator = new Paginator(message, pages, lang, 1900, undefined, 600000, undefined, builder);
   await paginator.init();
 }
 
@@ -48,7 +50,8 @@ export async function sendReport(
   message: Message,
   report: InfoReport,
   secrets: string[] | undefined,
-  token: string | null | undefined
+  token: string | null | undefined,
+  builder: EnjinBuilder = "legacy"
 ) {
-  await sendResult(message, report.render(), secrets, token, "ini");
+  await sendResult(message, report.render(), secrets, token, "ini", builder);
 }

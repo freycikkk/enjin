@@ -1,23 +1,25 @@
-import os from "node:os";
 import { Status } from "discord.js";
-import { read } from "../utils/access.js";
+import { readBool } from "../utils/access.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
-import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { bytes, clip, date, duration, enumName, list, num, str, yn } from "../utils/format.js";
+import os from "node:os";
+import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
 import type { EngineClient } from "../interface/EnjinClient.js";
 
-/** Newer process APIs that older @types/node versions may not declare. */
-type ModernProcess = NodeJS.Process & {
-  getActiveResourcesInfo?: () => string[];
-  features?: Record<string, unknown>;
-};
-
 /** Signals / events worth checking for listeners, because they decide how the bot shuts down or crashes. */
-const WATCHED_EVENTS = ["uncaughtException", "unhandledRejection", "warning", "exit", "beforeExit", "SIGINT", "SIGTERM"];
+const WATCHED_EVENTS = [
+  "uncaughtException",
+  "unhandledRejection",
+  "warning",
+  "exit",
+  "beforeExit",
+  "SIGINT",
+  "SIGTERM",
+];
 
 /** Nanoseconds -> "1.23 ms" */
 const ms = (ns: number) => `${(ns / 1e6).toFixed(2)} ms`;
@@ -33,7 +35,6 @@ const ms = (ns: number) => `${(ns / 1e6).toFixed(2)} ms`;
  */
 export const processInfo = async (client: Client, ctx: Context) => {
   const { message } = ctx;
-  const modern = process as ModernProcess;
   const meta = (client as EngineClient).__Enjin;
 
   // Watch the event loop for a quarter of a second to see how responsive it is.
@@ -49,21 +50,19 @@ export const processInfo = async (client: Client, ctx: Context) => {
   const cpuTotalMs = (cpu.user + cpu.system) / 1000;
 
   // Count what is keeping the process alive (timers, sockets, file handles...).
-  const resources = modern.getActiveResourcesInfo?.() ?? [];
+  const resources = process.getActiveResourcesInfo?.() ?? [];
   const resourceCounts = new Map<string, number>();
   for (const name of resources) resourceCounts.set(name, (resourceCounts.get(name) ?? 0) + 1);
 
   // os.userInfo() throws on some systems (e.g. user without a passwd entry).
-  let userInfo: ReturnType<typeof os.userInfo> | null = null;
+  let userInfo: ReturnType<typeof os.userInfo> | null;
   try {
     userInfo = os.userInfo();
   } catch {
     userInfo = null;
   }
 
-  const enabledFeatures = Object.entries(modern.features ?? {})
-    .filter(([, value]) => value === true)
-    .map(([key]) => key);
+  const enabledFeatures = Object.keys(process.features ?? {}).filter((key) => readBool(process.features, key) === true);
 
   const report = new InfoReport(`Process Report (PID ${process.pid})`)
     .section("Identity")
@@ -98,7 +97,10 @@ export const processInfo = async (client: Client, ctx: Context) => {
     .section("CPU Usage")
     .field("User Time", `${(cpu.user / 1000).toFixed(1)} ms`)
     .field("System Time", `${(cpu.system / 1000).toFixed(1)} ms`)
-    .field("Average Load", `${((cpuTotalMs / uptimeMs) * 100).toFixed(2)}% of one core since start`)
+    .field(
+      "Average Load",
+      uptimeMs > 0 ? `${((cpuTotalMs / uptimeMs) * 100).toFixed(2)}% of one core since start` : "N/A"
+    )
 
     .section("Event Loop (250ms sample)")
     .field("Utilization", `${(elu.utilization * 100).toFixed(1)}%`)
@@ -108,7 +110,13 @@ export const processInfo = async (client: Client, ctx: Context) => {
 
     .section("Active Resources")
     .field("Total", resources.length)
-    .field("Breakdown", list([...resourceCounts.entries()].map(([name, count]) => `${name} x${count}`), 20))
+    .field(
+      "Breakdown",
+      list(
+        [...resourceCounts.entries()].map(([name, count]) => `${name} x${count}`),
+        20
+      )
+    )
 
     .section("Event Listeners")
     .field("Counts", WATCHED_EVENTS.map((name) => `${name}: ${process.listenerCount(name)}`).join(" | "))
@@ -126,12 +134,12 @@ export const processInfo = async (client: Client, ctx: Context) => {
     .section("Discord Client")
     .field("Sharding", meta?.shardType ?? "none")
     .field("Shard IDs", client.shard ? client.shard.ids.join(", ") : "N/A")
-    .field("Cluster ID", str(read(meta?.cluster, "id")))
+    .field("Cluster ID", str(meta?.cluster?.id))
     .field("Ready", client.isReady() ? date(client.readyAt) : "Not ready")
-    .field("WS Ping", `${client.ws.ping} ms`)
+    .field("WS Ping", client.ws.ping >= 0 ? `${client.ws.ping} ms` : "N/A")
     .field("WS Status", enumName(Status, client.ws.status))
     .field("WS Shards Held", client.ws.shards.size)
     .field("Process Memory (RSS)", bytes(process.memoryUsage.rss()));
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

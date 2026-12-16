@@ -1,8 +1,9 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { date, list, str, yn } from "../utils/format.js";
+import { isMap, read, readBool, readStr } from "../utils/access.js";
 import { parseSnowflake, snowflakeTime } from "../utils/snowflake.js";
-import { cacheSize, read, readBool, readStr } from "../utils/access.js";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
@@ -22,7 +23,7 @@ export const emoji = async (client: Client, ctx: Context, input: string | undefi
   const { message } = ctx;
 
   if (!input?.trim()) {
-    await message.reply("[ Enjin ] Missing emoji or emoji id.");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Missing emoji or emoji id.");
     return;
   }
 
@@ -31,7 +32,7 @@ export const emoji = async (client: Client, ctx: Context, input: string | undefi
 
   // No id in there -> it must be a unicode emoji.
   if (!id) {
-    await sendReport(message, unicodeReport(text), ctx.secrets, client.token);
+    await sendReport(message, unicodeReport(text), ctx.secrets, client.token, ctx.builder);
     return;
   }
 
@@ -65,7 +66,7 @@ export const emoji = async (client: Client, ctx: Context, input: string | undefi
       .field("Allowed Roles", list(cached.roles.cache.map((r) => r.name)))
       .field("URL", `https://cdn.discordapp.com/emojis/${cached.id}.${animated ? "gif" : "png"}?size=256`);
 
-    await sendReport(message, report, ctx.secrets, client.token);
+    await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
     return;
   }
 
@@ -84,7 +85,7 @@ export const emoji = async (client: Client, ctx: Context, input: string | undefi
       .field("Animated", yn(animated))
       .field("URL", `https://cdn.discordapp.com/emojis/${id}.${ext}?size=256`);
 
-    await sendReport(message, report, ctx.secrets, client.token);
+    await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
     return;
   }
 
@@ -101,7 +102,7 @@ export const emoji = async (client: Client, ctx: Context, input: string | undefi
     .field("URL", probe.exists ? probe.url : "None")
     .field("Note", "The bot isn't in the guild that owns it (or it's on another shard).");
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** Info about a plain unicode emoji. There is no database of names, so we show the code points. */
@@ -128,8 +129,8 @@ async function fetchApplicationEmoji(client: Client, id: string): Promise<unknow
 
   try {
     // Cache first, REST second.
-    if (cacheSize(client.application, "emojis")) {
-      const cache = read(manager, "cache") as Map<string, unknown>;
+    const cache = read(manager, "cache");
+    if (isMap(cache)) {
       const hit = cache.get(id);
       if (hit) return hit;
     }

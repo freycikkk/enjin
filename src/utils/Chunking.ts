@@ -19,14 +19,16 @@ export function Chunking(text: string, maxSize = MAX_PAGE_SIZE) {
   for (const line of lines) {
     const next = buffer ? `${buffer}\n${line}` : line;
 
-    // Giant single line: push what we have, then give the line its own page.
-    if (line.length >= maxSize) {
+    // Giant single line: push what we have, then slice the line so every page fits maxSize.
+    if (line.length > maxSize) {
       if (buffer.trim().length) {
         chunks.push(buffer.trimEnd());
         buffer = "";
       }
 
-      chunks.push(line);
+      for (let i = 0; i < line.length; i += maxSize) {
+        chunks.push(line.slice(i, i + maxSize));
+      }
       continue;
     }
 

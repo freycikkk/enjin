@@ -1,3 +1,4 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { read, readNum, readStr } from "../utils/access.js";
@@ -22,7 +23,7 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
 
   const code = input?.trim();
   if (!code) {
-    await message.reply("[ Enjin ] Missing invite code or link.");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Missing invite code or link.");
     return;
   }
 
@@ -31,7 +32,7 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
     // discord.js extracts the code from links for us.
     data = await client.fetchInvite(code);
   } catch {
-    await message.reply("[ Enjin ] Invalid or expired invite.");
+    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid or expired invite.");
     return;
   }
 
@@ -47,7 +48,12 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
     .field("Created", date(data.createdAt))
     .field("Expires", data.expiresAt ? date(data.expiresAt) : "Never / unknown")
     .field("Uses", data.uses === null ? "N/A" : `${num(data.uses)} / ${data.maxUses ? num(data.maxUses) : "Unlimited"}`)
-    .field("Max Age", data.maxAge === null ? "N/A" : data.maxAge === 0 ? "Never expires" : `${data.maxAge}s`)
+    .field(
+      "Max Age",
+      data.maxAge === null ? "N/A"
+      : data.maxAge === 0 ? "Never expires"
+      : `${data.maxAge}s`
+    )
     .field("Temporary Membership", yn(data.temporary))
     .field("Approx Members", num(data.memberCount))
     .field("Approx Online", num(data.presenceCount))
@@ -99,5 +105,5 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
       .field("Description", clip(event.description));
   }
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

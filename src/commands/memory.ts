@@ -1,17 +1,12 @@
+import { sendReport } from "../utils/respond.js";
+import { InfoReport } from "../class/InfoReport.js";
+import { bytes, num, yn } from "../utils/format.js";
 import os from "node:os";
 import v8 from "node:v8";
-import { sendReport } from "../utils/respond.js";
-import { bytes, num, yn } from "../utils/format.js";
-import { InfoReport } from "../class/InfoReport.js";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
-
-/** Newer Node APIs that older @types/node versions don't know about yet. */
-type ModernProcess = NodeJS.Process & {
-  availableMemory?: () => number;
-  constrainedMemory?: () => number;
-};
+import type { EngineClient } from "../interface/EnjinClient.js";
 
 /** "a as a percentage of b", safe when b is 0. */
 const pct = (a: number, b: number) => (b > 0 ? `${((a / b) * 100).toFixed(1)}%` : "N/A");
@@ -30,13 +25,13 @@ const pct = (a: number, b: number) => (b > 0 ? `${((a / b) * 100).toFixed(1)}%` 
  */
 export const memory = async (client: Client, ctx: Context) => {
   const { message } = ctx;
+  const meta = (client as EngineClient).__Enjin;
 
   const mem = process.memoryUsage();
   const heap = v8.getHeapStatistics();
   const code = v8.getHeapCodeStatistics();
   const spaces = v8.getHeapSpaceStatistics();
   const usage = process.resourceUsage();
-  const modern = process as ModernProcess;
 
   const systemTotal = os.totalmem();
   const systemFree = os.freemem();
@@ -46,8 +41,8 @@ export const memory = async (client: Client, ctx: Context) => {
   const native = Math.max(0, mem.rss - mem.heapTotal - mem.external);
 
   // 0 means "no limit" (not in a container / cgroup).
-  const limit = modern.constrainedMemory?.() ?? 0;
-  const available = modern.availableMemory?.();
+  const limit = process.constrainedMemory?.() ?? 0;
+  const available = process.availableMemory?.();
 
   const report = new InfoReport(`Memory Report (PID ${process.pid})`)
     .section("Process Memory")
@@ -120,7 +115,12 @@ export const memory = async (client: Client, ctx: Context) => {
 
     .section("Notes")
     .field("Manual GC Available", yn(typeof (globalThis as { gc?: unknown }).gc === "function"))
-    .field("Scope", client.shard ? `This shard only (ids: ${client.shard.ids.join(", ")})` : "This process only");
+    .field(
+      "Scope",
+      meta?.cluster ? `Cluster #${meta.cluster.id} only (shards: ${meta.cluster.shardList.join(", ")})`
+      : client.shard ? `This shard only (ids: ${client.shard.ids.join(", ")})`
+      : "This process only"
+    );
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };

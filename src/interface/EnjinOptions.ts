@@ -1,5 +1,8 @@
 import type { Snowflake } from "discord.js";
 
+/** How Enjin renders replies and paginated outputs. */
+export type EnjinBuilder = "legacy" | "embed" | "container";
+
 /** Options you pass as the second argument of `new Enjin(client, options)`. */
 export interface EnjinOptions {
   /** Words that trigger Enjin after the prefix, like `["enjin", "debug"]`. Defaults to `["enjin"]`. */
@@ -14,4 +17,6 @@ export interface EnjinOptions {
   react?: boolean;
   /** Emoji used for that reaction. Defaults to ✅. */
   reactEmoji?: string;
+  /** UI style used for Enjin messages: `"legacy"`, `"embed"`, or `"container"`. Defaults to `"legacy"`. */
+  builder?: EnjinBuilder;
 }

@@ -9,12 +9,17 @@ export class CodeBlock {
    * Returns null if the text isn't one single fenced block, so callers can use the raw text instead.
    */
   static parse(input: string) {
-    const match = input.match(/^```(\w+)?\n([\s\S]*?)\n```$/);
-    if (!match) return null;
+    const trimmed = input.trim();
+    const multiline = trimmed.match(/^```([^\s`]+)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
+    if (multiline) {
+      return { lang: multiline[1] ?? "", content: multiline[2] ?? "" };
+    }
 
-    const lang = match[1] ?? "";
-    const content = match[2];
+    const singleline = trimmed.match(/^```([^\n\r`]+)```$/);
+    if (singleline) {
+      return { lang: "", content: singleline[1] ?? "" };
+    }
 
-    return { lang, content };
+    return null;
   }
 }

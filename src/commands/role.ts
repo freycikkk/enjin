@@ -1,3 +1,4 @@
+import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { parseSnowflake } from "../utils/snowflake.js";
@@ -16,15 +17,20 @@ import type { Context } from "../interface/Context.js";
 export const role = async (client: Client, ctx: Context, input: string | undefined) => {
   const { message } = ctx;
 
-  const id = parseSnowflake(input);
+  const trimmed = input?.trim();
+  const id = parseSnowflake(trimmed);
   if (!id) {
-    await message.reply("[ Enjin ] Missing role id.");
+    await replyNotice(message, ctx.builder, trimmed ? "[ Enjin ] Invalid role id." : "[ Enjin ] Missing role id.");
     return;
   }
 
   const target = findRole(client, ctx, id);
   if (!target) {
-    await message.reply("[ Enjin ] Role not found in any cached guild. (If you use sharding, it may be on another shard.)");
+    await replyNotice(
+      message,
+      ctx.builder,
+      "[ Enjin ] Role not found in any cached guild. (If you use sharding, it may be on another shard.)"
+    );
     return;
   }
 
@@ -77,7 +83,7 @@ export const role = async (client: Client, ctx: Context, input: string | undefin
     .field("Count", target.permissions.toArray().length)
     .field("List", flags(target.permissions.toArray(), 60));
 
-  await sendReport(message, report, ctx.secrets, client.token);
+  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** Looks in the current guild first (cheap and most likely), then everywhere. */

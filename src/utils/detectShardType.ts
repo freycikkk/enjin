@@ -1,7 +1,12 @@
+import { read } from "./access.js";
 import { ShardClientUtil } from "discord.js";
 import { ClusterClient } from "discord-hybrid-sharding";
 
 import type { Client } from "discord.js";
+
+function isClusterClient(value: unknown): value is ClusterClient<Client> {
+  return value instanceof ClusterClient;
+}
 
 /**
  * Finds out how the bot is being sharded.
@@ -14,12 +19,13 @@ export function detectShard(client: Client): {
   cluster?: ClusterClient<Client>;
 } {
   // discord-hybrid-sharding normally puts the cluster on `client.cluster`.
-  const direct = (client as unknown as { cluster?: unknown }).cluster;
-  if (direct instanceof ClusterClient) return { shardType: "hybrid", cluster: direct };
+  const direct = read(client, "cluster");
+  if (isClusterClient(direct)) return { shardType: "hybrid", cluster: direct };
 
   // In case it isn't on `client.cluster`, look through every property of the client for it.
-  for (const value of Object.values(client)) {
-    if (value instanceof ClusterClient) return { shardType: "hybrid", cluster: value };
+  for (const key of Object.keys(client)) {
+    const value = read(client, key);
+    if (isClusterClient(value)) return { shardType: "hybrid", cluster: value };
   }
 
   // Not hybrid, but discord.js has a shard util attached -> native ShardingManager.
