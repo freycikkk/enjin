@@ -23,8 +23,7 @@ const pct = (a: number, b: number) => (b > 0 ? `${((a / b) * 100).toFixed(1)}%` 
  *   External    memory for C++ objects tied to JS (Buffers live here)
  *   ArrayBuffer part of External, used by Buffer / TypedArray
  */
-export const memory = async (client: Client, ctx: Context) => {
-  const { message } = ctx;
+function buildMemoryReport(client: Client): InfoReport {
   const meta = (client as EngineClient).__Enjin;
 
   const mem = process.memoryUsage();
@@ -122,5 +121,26 @@ export const memory = async (client: Client, ctx: Context) => {
       : "This process only"
     );
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  return report;
+}
+
+/**
+ * `memory`
+ *
+ * A deep memory report for the current Node process: what the OS sees (RSS),
+ * what V8 sees (heap, heap spaces, code), and how much of the machine is used.
+ *
+ * Quick glossary:
+ *   RSS         total RAM the process holds right now
+ *   Heap        memory V8 uses for JS objects (strings, objects, closures)
+ *   External    memory for C++ objects tied to JS (Buffers live here)
+ *   ArrayBuffer part of External, used by Buffer / TypedArray
+ */
+export const memory = async (client: Client, ctx: Context) => {
+  const report = buildMemoryReport(client);
+
+  await sendReport(ctx, report, ctx.secrets, client.token, {
+    ...(ctx.builder ? { builder: ctx.builder } : {}),
+    onRefresh: () => buildMemoryReport(client),
+  });
 };

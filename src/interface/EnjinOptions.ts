@@ -19,4 +19,6 @@ export interface EnjinOptions {
   reactEmoji?: string;
   /** UI style used for Enjin messages: `"legacy"`, `"embed"`, or `"container"`. Defaults to `"legacy"`. */
   builder?: EnjinBuilder;
+  /** Automatically redact non-trivial `process.env` values from outputs. Defaults to `false`. */
+  redactEnv?: boolean;
 }

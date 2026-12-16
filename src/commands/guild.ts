@@ -1,7 +1,7 @@
-import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { cacheSize, readNum } from "../utils/access.js";
+import { replyNotice, targetGuildId } from "../utils/ui.js";
 import { parseSnowflake, snowflakeTime } from "../utils/snowflake.js";
 import { clip, date, enumName, flags, list, num, str, yn } from "../utils/format.js";
 import {
@@ -27,18 +27,16 @@ import type { Context } from "../interface/Context.js";
  *   3. public guild preview (works for discoverable guilds the bot is NOT in)
  */
 export const guild = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const trimmed = input?.trim();
   const parsed = parseSnowflake(trimmed);
   if (trimmed && !parsed) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid guild id.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid guild id.");
     return;
   }
 
-  const id = parsed ?? message.guildId;
+  const id = parsed ?? targetGuildId(ctx);
   if (!id) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing guild id.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing guild id.");
     return;
   }
 
@@ -131,7 +129,7 @@ export const guild = async (client: Client, ctx: Context, input: string | undefi
     .field("List", flags(target.features))
     .field("Max Video Users", num(readNum(target, "maxVideoChannelUsers")));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** "42 (Text 30, Voice 8, Category 4)" built from whatever channels are cached. */
@@ -157,8 +155,6 @@ function emojiBreakdown(target: Guild): string {
 
 /** Limited report for guilds the bot can't see but that are public (discoverable). */
 async function previewFallback(client: Client, ctx: Context, id: string) {
-  const { message } = ctx;
-
   try {
     const preview = await client.fetchGuildPreview(id);
 
@@ -175,11 +171,11 @@ async function previewFallback(client: Client, ctx: Context, id: string) {
       .field("Icon", str(preview.iconURL({ size: 1024 })))
       .field("Features", flags(preview.features));
 
-    await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+    await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
   } catch {
     // Not found anywhere, but the id itself still tells us when it was made.
     await replyNotice(
-      message,
+      ctx,
       ctx.builder,
       `[ Enjin ] Guild not found. The bot is not in it and it is not public.\nID created: ${date(snowflakeTime(id))}`
     );

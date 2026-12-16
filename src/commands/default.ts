@@ -1,7 +1,7 @@
 import { TextReport } from "../class/TextReport.js";
-import { ENJIN_ACCENT_COLOR } from "../utils/ui.js";
 import pkg from "../../package.json" with { type: "json" };
 import { DateFormatting } from "../utils/DateFormatting.js";
+import { ENJIN_ACCENT_COLOR, sendContextReply } from "../utils/ui.js";
 import {
   ContainerBuilder,
   EmbedBuilder,
@@ -27,7 +27,6 @@ const INTENTS = [GatewayIntentBits.GuildPresences, GatewayIntentBits.GuildMember
  * CPU, sharding, cache sizes and intents.
  */
 export const Default = async (client: Client, ctx: Context) => {
-  const { message } = ctx;
   const { version } = pkg;
 
   const engineClient = client as EngineClient;
@@ -118,7 +117,7 @@ export const Default = async (client: Client, ctx: Context) => {
         { name: "Intents", value: intentInfo, inline: false }
       );
 
-    await message.reply({ embeds: [embed] });
+    await sendContextReply(ctx, { embeds: [embed] });
     return;
   }
 
@@ -143,7 +142,7 @@ export const Default = async (client: Client, ctx: Context) => {
         )
       );
 
-    await message.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    await sendContextReply(ctx, { components: [container], flags: MessageFlags.IsComponentsV2 });
     return;
   }
 
@@ -172,5 +171,5 @@ export const Default = async (client: Client, ctx: Context) => {
 
     .line(`Intents: ${intentInfo}`);
 
-  await message.reply(report.render());
+  await sendContextReply(ctx, { content: report.render() });
 };

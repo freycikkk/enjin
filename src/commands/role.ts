@@ -1,7 +1,7 @@
-import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { parseSnowflake } from "../utils/snowflake.js";
+import { replyNotice, targetGuild } from "../utils/ui.js";
 import { date, flags, hex, num, str, yn } from "../utils/format.js";
 
 import type { Client, Role } from "discord.js";
@@ -15,19 +15,17 @@ import type { Context } from "../interface/Context.js";
  * this shard has cached. Accepts raw ids and `<@&id>` mentions.
  */
 export const role = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const trimmed = input?.trim();
   const id = parseSnowflake(trimmed);
   if (!id) {
-    await replyNotice(message, ctx.builder, trimmed ? "[ Enjin ] Invalid role id." : "[ Enjin ] Missing role id.");
+    await replyNotice(ctx, ctx.builder, trimmed ? "[ Enjin ] Invalid role id." : "[ Enjin ] Missing role id.");
     return;
   }
 
   const target = findRole(client, ctx, id);
   if (!target) {
     await replyNotice(
-      message,
+      ctx,
       ctx.builder,
       "[ Enjin ] Role not found in any cached guild. (If you use sharding, it may be on another shard.)"
     );
@@ -83,12 +81,12 @@ export const role = async (client: Client, ctx: Context, input: string | undefin
     .field("Count", target.permissions.toArray().length)
     .field("List", flags(target.permissions.toArray(), 60));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** Looks in the current guild first (cheap and most likely), then everywhere. */
 function findRole(client: Client, ctx: Context, id: string): Role | undefined {
-  const local = ctx.message.guild?.roles.cache.get(id);
+  const local = targetGuild(ctx)?.roles.cache.get(id);
   if (local) return local;
 
   for (const guild of client.guilds.cache.values()) {

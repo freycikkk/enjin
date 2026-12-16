@@ -19,6 +19,8 @@ export const Commands = [
   "user",
   "member",
   "role",
+  "message",
+  "perms",
   "memory",
   "cache",
   "process",

@@ -20,16 +20,14 @@ function isInsideDir(base: string, target: string): boolean {
  * cannot leave it (even through symlinks). Secrets in the file are hidden in the output.
  */
 export const cat = async (client: Client, ctx: Context, filePath: string | undefined) => {
-  const { message } = ctx;
-
   const target = filePath?.trim();
   if (!target) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing path.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing path.");
     return;
   }
 
   if (target.includes("\0")) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Access denied.");
     return;
   }
 
@@ -39,7 +37,7 @@ export const cat = async (client: Client, ctx: Context, filePath: string | undef
 
     // Reject lexical escapes before hitting the filesystem so outside existence isn't leaked.
     if (!isInsideDir(cwd, resolved)) {
-      await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
+      await replyNotice(ctx, ctx.builder, "[ Enjin ] Access denied.");
       return;
     }
 
@@ -47,24 +45,28 @@ export const cat = async (client: Client, ctx: Context, filePath: string | undef
     const realTarget = await realpath(resolved);
 
     if (!isInsideDir(realBase, realTarget)) {
-      await replyNotice(message, ctx.builder, "[ Enjin ] Access denied.");
+      await replyNotice(ctx, ctx.builder, "[ Enjin ] Access denied.");
       return;
     }
 
     const info = await stat(realTarget);
     if (!info.isFile()) {
-      await replyNotice(message, ctx.builder, "[ Enjin ] Path is not a regular file.");
+      await replyNotice(ctx, ctx.builder, "[ Enjin ] Path is not a regular file.");
       return;
     }
 
     if (info.size > MAX_FILE_BYTES) {
-      await replyNotice(message, ctx.builder, "[ Enjin ] File too large.");
+      await replyNotice(ctx, ctx.builder, "[ Enjin ] File too large.");
       return;
     }
 
     const content = await readFile(realTarget, "utf8");
-    await sendResult(message, content, ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, content, ctx.secrets, client.token, {
+      lang: "js",
+      ...(ctx.builder ? { builder: ctx.builder } : {}),
+      filename: path.basename(realTarget),
+    });
   } catch (err: unknown) {
-    await sendResult(message, err, ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, err, ctx.secrets, client.token, "js", ctx.builder);
   }
 };

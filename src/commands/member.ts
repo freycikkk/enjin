@@ -20,15 +20,13 @@ import type { Context } from "../interface/Context.js";
  *   3. fetch the user too, so banner / accent colour can be shown
  */
 export const member = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   // Pull every id out of the input. First is the guild, second is the user.
   const ids = input?.match(/\d{15,21}/g) ?? [];
   const guildId = ids[0];
   const userId = ids[1];
 
   if (!guildId || !userId) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Usage: `member <guildId> <userId>`");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Usage: `member <guildId> <userId>`");
     return;
   }
 
@@ -36,14 +34,14 @@ export const member = async (client: Client, ctx: Context, input: string | undef
   try {
     guild = client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId));
   } catch {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Guild not found. The bot has to be in it.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Guild not found. The bot has to be in it.");
     return;
   }
 
   const target = await guild.members.fetch({ user: userId, force: true }).catch(() => null);
   if (!target) {
     await replyNotice(
-      message,
+      ctx,
       ctx.builder,
       `[ Enjin ] Member not found in ${guild.name}.\nUser id created: ${date(snowflakeTime(userId))}`
     );
@@ -108,5 +106,5 @@ export const member = async (client: Client, ctx: Context, input: string | undef
     .field("Kickable", yn(target.kickable))
     .field("Bannable", yn(target.bannable));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };

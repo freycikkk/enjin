@@ -19,10 +19,8 @@ const HARD_TIMEOUT = 60_000;
  * Uses `process.env.SHELL`, or PowerShell on Windows (falling back to `/bin/sh` on POSIX).
  */
 export const shell = async (client: Client, ctx: Context, rawCode: string | undefined) => {
-  const { message } = ctx;
-
   if (!rawCode?.trim()) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing command.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing command.");
     return;
   }
 
@@ -33,7 +31,7 @@ export const shell = async (client: Client, ctx: Context, rawCode: string | unde
   const parsed = CodeBlock.parse(rawCode);
   const code = (parsed?.content ?? rawCode).trim();
   if (!code) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing command.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing command.");
     return;
   }
 
@@ -41,7 +39,7 @@ export const shell = async (client: Client, ctx: Context, rawCode: string | unde
 
   // Streaming paginator: redacts secrets/token and lets Stop kill the process.
   const paginator = new Paginator(
-    message,
+    ctx,
     undefined,
     "sh",
     1900,

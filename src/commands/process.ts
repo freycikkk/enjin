@@ -33,8 +33,7 @@ const ms = (ns: number) => `${(ns / 1e6).toFixed(2)} ms`;
  * Environment variables are NOT printed (they hold secrets). Only the count
  * and a couple of harmless ones are shown.
  */
-export const processInfo = async (client: Client, ctx: Context) => {
-  const { message } = ctx;
+async function buildProcessReport(client: Client): Promise<InfoReport> {
   const meta = (client as EngineClient).__Enjin;
 
   // Watch the event loop for a quarter of a second to see how responsive it is.
@@ -141,5 +140,23 @@ export const processInfo = async (client: Client, ctx: Context) => {
     .field("WS Shards Held", client.ws.shards.size)
     .field("Process Memory (RSS)", bytes(process.memoryUsage.rss()));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  return report;
+}
+
+/**
+ * `process`
+ *
+ * Everything about the running Node process: identity, runtime versions,
+ * timing, CPU, event loop health, open handles, listeners and how it was started.
+ *
+ * Environment variables are NOT printed (they hold secrets). Only the count
+ * and a couple of harmless ones are shown.
+ */
+export const processInfo = async (client: Client, ctx: Context) => {
+  const report = await buildProcessReport(client);
+
+  await sendReport(ctx, report, ctx.secrets, client.token, {
+    ...(ctx.builder ? { builder: ctx.builder } : {}),
+    onRefresh: () => buildProcessReport(client),
+  });
 };

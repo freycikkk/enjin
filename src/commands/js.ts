@@ -1,37 +1,58 @@
 import { replyNotice } from "../utils/ui.js";
 import { sendResult } from "../utils/respond.js";
 import { CodeBlock } from "../utils/codeBlock.js";
+import { parseEvalFlags } from "../utils/evalFlags.js";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
 
 /**
- * `js <code>`
+ * `js [--depth=N] [--json] [--silent] [--file] <code>`
  * Runs JavaScript with eval in the context of this file, so `client` and
  * `ctx` are available. Promises are awaited. Code blocks are unwrapped first.
  * Owner-only, never expose this to other users.
  */
 export const js = async (client: Client, ctx: Context, rawCode: string | undefined) => {
   const { message } = ctx;
+  void message;
 
   if (!rawCode?.trim()) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
     return;
   }
 
-  // Accept both plain code and a ```js fenced block.
-  const parsed = CodeBlock.parse(rawCode);
-  const code = (parsed?.content ?? rawCode).trim();
+  const { code: rawBody, depth, json, silent, file } = parseEvalFlags(rawCode);
+  const parsed = CodeBlock.parse(rawBody);
+  const code = (parsed?.content ?? rawBody).trim();
   if (!code) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
     return;
   }
+
+  const started = performance.now();
 
   try {
     let result: unknown = await eval(code);
+    const durationMs = performance.now() - started;
+    if (silent) return;
+
     if (typeof result === "function") result = result.toString();
-    await sendResult(message, result, ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, result, ctx.secrets, client.token, {
+      lang: "js",
+      ...(ctx.builder ? { builder: ctx.builder } : {}),
+      durationMs,
+      ...(depth !== undefined ? { depth } : {}),
+      json,
+      file,
+    });
   } catch (err: unknown) {
-    await sendResult(message, err, ctx.secrets, client.token, "js", ctx.builder);
+    const durationMs = performance.now() - started;
+    await sendResult(ctx, err, ctx.secrets, client.token, {
+      lang: "js",
+      ...(ctx.builder ? { builder: ctx.builder } : {}),
+      durationMs,
+      ...(depth !== undefined ? { depth } : {}),
+      file,
+    });
   }
 };

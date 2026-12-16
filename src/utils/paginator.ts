@@ -1,5 +1,5 @@
 import { Chunking } from "./Chunking.js";
-import { ENJIN_ACCENT_COLOR } from "./ui.js";
+import { ENJIN_ACCENT_COLOR, isEphemeralTarget, sendContextReply, targetAuthorId } from "./ui.js";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -13,6 +13,7 @@ import {
   TextDisplayBuilder,
 } from "discord.js";
 
+import type { ReplyTarget } from "./ui.js";
 import type { EnjinBuilder } from "../interface/EnjinOptions.js";
 import type { Message, MessageEditOptions, MessageReplyOptions } from "discord.js";
 
@@ -23,16 +24,25 @@ export function escapeCodeBlock(text: string): string {
   return text.replace(/```/g, "``\u200b`");
 }
 
+export interface PaginatorRefreshData {
+  pages: string[];
+  footerSuffix?: string;
+}
+
+export interface PaginatorExtraOptions {
+  footerSuffix?: string;
+  onRefresh?: () => Promise<PaginatorRefreshData> | PaginatorRefreshData;
+}
+
 /**
- * Shows long text in a code block with Prev / Next / Stop buttons.
+ * Shows long text in a code block with navigation, refresh, stop, and delete controls.
  *
- * It works in two modes, picked by the 2nd constructor argument:
- *   - static:    you pass the finished pages (array) -> used for normal results
- *   - streaming: you pass a language (string) and keep calling `append()` as
- *                new output arrives -> used by the shell command
+ * Works in two modes, picked by the 2nd constructor argument:
+ *   - static:    array of finished pages -> used for eval and info reports
+ *   - streaming: language string + `append()` calls -> used by `shell`
  *
- * Only the person who ran the command can press the buttons. Buttons turn
- * off after 10 minutes without use (or when Stop is pressed).
+ * Only the command author can press buttons. Controls disable after idleTimeout
+ * (or when Stop/Delete is pressed).
  */
 export class Paginator {
   /** All text received so far (streaming mode). */
@@ -43,25 +53,34 @@ export class Paginator {
   private pages: string[] = [];
   /** Page currently shown, starting at 0. */
   private index = 0;
-  /** True once the buttons are dead (timeout or Stop pressed). */
+  /** True once the buttons are dead (timeout, Stop, or Delete pressed). */
   private stopped = false;
   /** The reply message we keep editing. Set in `init()`. */
   private msg!: Message;
   /** True once the running process has ended, so the Stop button is no longer needed. */
   private processKilled = false;
   private readonly streaming: boolean;
+  private readonly authorId: string;
+  private readonly ephemeral: boolean;
   /** Output that arrived but is not on screen yet. */
   private buffer = "";
   private flushTimer: NodeJS.Timeout | null = null;
   private lastFlushAt = 0;
   /** Minimum ms between message edits. Discord rate limits edits, so we batch. */
   private readonly FLUSH_INTERVAL = 800;
-  private prev = new ButtonBuilder().setCustomId("prev").setLabel("Prev").setStyle(ButtonStyle.Danger);
-  private stop = new ButtonBuilder().setCustomId("stop").setLabel("Stop").setStyle(ButtonStyle.Secondary);
-  private next = new ButtonBuilder().setCustomId("next").setLabel("Next").setStyle(ButtonStyle.Success);
+  private footerSuffix: string | undefined;
+  private readonly onRefresh: (() => Promise<PaginatorRefreshData> | PaginatorRefreshData) | undefined;
+
+  private firstBtn = new ButtonBuilder().setCustomId("first").setLabel("First").setStyle(ButtonStyle.Secondary);
+  private prevBtn = new ButtonBuilder().setCustomId("prev").setLabel("Prev").setStyle(ButtonStyle.Danger);
+  private nextBtn = new ButtonBuilder().setCustomId("next").setLabel("Next").setStyle(ButtonStyle.Success);
+  private lastBtn = new ButtonBuilder().setCustomId("last").setLabel("Last").setStyle(ButtonStyle.Secondary);
+  private refreshBtn = new ButtonBuilder().setCustomId("refresh").setLabel("Refresh").setStyle(ButtonStyle.Primary);
+  private stopBtn = new ButtonBuilder().setCustomId("stop").setLabel("Stop").setStyle(ButtonStyle.Secondary);
+  private deleteBtn = new ButtonBuilder().setCustomId("delete").setLabel("Delete").setStyle(ButtonStyle.Secondary);
 
   /**
-   * @param sourceMessage the owner's message, we reply to it
+   * @param source        the owner's message or Context, replies go through this
    * @param pagesOrLang   array of pages (static mode) or language name (streaming mode)
    * @param lang          code block language, used if `pagesOrLang` is not a string
    * @param limit         max characters of one page
@@ -69,17 +88,24 @@ export class Paginator {
    * @param idleTimeout   ms of no button use before the buttons are disabled
    * @param sanitizer     optional transform (e.g. secret redaction) applied before chunking streamed output
    * @param builder       UI style (`"legacy"`, `"embed"`, or `"container"`). Defaults to `"legacy"`
+   * @param extra         optional execution duration suffix and Refresh callback
    */
   constructor(
-    private sourceMessage: Message,
+    private source: ReplyTarget,
     pagesOrLang?: string[] | string,
     private lang = "js",
     private limit = 1900,
     private killProcess?: () => void,
     private idleTimeout = 600000,
     private sanitizer?: (text: string) => string,
-    private builder: EnjinBuilder = "legacy"
+    private builder: EnjinBuilder = "legacy",
+    extra?: PaginatorExtraOptions
   ) {
+    this.authorId = targetAuthorId(source);
+    this.ephemeral = isEphemeralTarget(source);
+    this.footerSuffix = extra?.footerSuffix;
+    this.onRefresh = extra?.onRefresh;
+
     if (Array.isArray(pagesOrLang)) {
       this.pages = pagesOrLang.length ? pagesOrLang.map(escapeCodeBlock) : [""];
       this.streaming = false;
@@ -111,7 +137,8 @@ export class Paginator {
 
     const body = this.pages[this.index] ?? "";
     const codeBlock = `\`\`\`${this.lang}\n${body}\n\`\`\``;
-    const pageLabel = `Page ${this.index + 1}/${this.pages.length}`;
+    const suffix = this.footerSuffix ? ` | ${this.footerSuffix}` : "";
+    const pageLabel = `Page ${this.index + 1}/${this.pages.length}${suffix}`;
 
     return { codeBlock, pageLabel };
   }
@@ -143,11 +170,12 @@ export class Paginator {
         new TextDisplayBuilder().setContent(`-# ${pageLabel}`)
       );
 
-    const row = this.buildButtonRow(disabled);
-    if (row) {
-      container
-        .addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true))
-        .addActionRowComponents(row);
+    const rows = this.buildButtonRows(disabled);
+    if (rows.length) {
+      container.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
+      for (const row of rows) {
+        container.addActionRowComponents(row);
+      }
     }
 
     return container;
@@ -162,8 +190,7 @@ export class Paginator {
       };
     }
 
-    const row = this.buildButtonRow(disabled);
-    const components = row ? [row] : [];
+    const components = this.buildButtonRows(disabled);
 
     if (this.builder === "embed") {
       return {
@@ -186,8 +213,7 @@ export class Paginator {
       };
     }
 
-    const row = this.buildButtonRow(disabled);
-    const components = row ? [row] : [];
+    const components = this.buildButtonRows(disabled);
 
     if (this.builder === "embed") {
       return {
@@ -204,7 +230,7 @@ export class Paginator {
 
   /** Sends the first message and starts listening for button clicks. Call once. */
   async init() {
-    this.msg = await this.sourceMessage.reply(this.buildReplyPayload());
+    this.msg = await sendContextReply(this.source, this.buildReplyPayload());
 
     const collector = this.msg.createMessageComponentCollector({
       componentType: ComponentType.Button,
@@ -214,11 +240,20 @@ export class Paginator {
     collector.on("collect", async (i) => {
       try {
         // Buttons are for the command author only.
-        if (i.user.id !== this.sourceMessage.author.id) {
+        if (i.user.id !== this.authorId) {
           await i.reply({
             content: "[ Enjin ] Only the command author can use these controls.",
             flags: MessageFlags.Ephemeral,
           });
+          return;
+        }
+
+        // Delete: remove the reply message and stop listening.
+        if (i.customId === "delete") {
+          this.stopped = true;
+          this.clearFlushTimer();
+          collector.stop("deleted");
+          await i.message.delete().catch(() => {});
           return;
         }
 
@@ -233,9 +268,22 @@ export class Paginator {
           return;
         }
 
-        // Prev / Next just move the page index, then redraw.
+        // Refresh: re-run diagnostic producer and redraw.
+        if (i.customId === "refresh" && this.onRefresh) {
+          await i.deferUpdate();
+          const refreshed = await this.onRefresh();
+          this.pages = refreshed.pages.length ? refreshed.pages.map(escapeCodeBlock) : [""];
+          if (refreshed.footerSuffix !== undefined) this.footerSuffix = refreshed.footerSuffix;
+          this.index = Math.max(0, Math.min(this.index, this.pages.length - 1));
+          await i.editReply(this.buildEditPayload(this.stopped));
+          return;
+        }
+
+        // Navigation buttons
+        if (i.customId === "first") this.index = 0;
         if (i.customId === "prev" && this.index > 0) this.index--;
         if (i.customId === "next" && this.index < this.pages.length - 1) this.index++;
+        if (i.customId === "last") this.index = this.pages.length - 1;
 
         await i.update(this.buildEditPayload());
       } catch {
@@ -247,7 +295,7 @@ export class Paginator {
     collector.on("end", (_collected, reason) => {
       this.stopped = true;
       this.clearFlushTimer();
-      if (reason !== "stopped") {
+      if (reason !== "stopped" && reason !== "deleted") {
         this.msg?.edit(this.buildEditPayload(true)).catch(() => {});
       }
     });
@@ -320,26 +368,51 @@ export class Paginator {
   }
 
   /**
-   * Builds the button row. No buttons at all for a single page, except in shell mode
-   * where Stop is needed even if the output is short.
+   * Builds up to 2 button rows (Discord allows at most 5 buttons per row).
+   * Single-page non-shell outputs still show controls when Refresh or Delete apply.
    */
-  private buildButtonRow(disabled = false): ActionRowBuilder<ButtonBuilder> | null {
-    if (this.pages.length <= 1 && !this.isShell()) return null;
+  private buildButtonRows(disabled = false): ActionRowBuilder<ButtonBuilder>[] {
+    const nav: ButtonBuilder[] = [];
+    const actions: ButtonBuilder[] = [];
 
-    const row = new ActionRowBuilder<ButtonBuilder>();
-
-    if (this.pages.length > 1) {
-      row.addComponents(
-        ButtonBuilder.from(this.prev).setDisabled(disabled || this.index === 0),
-        ButtonBuilder.from(this.next).setDisabled(disabled || this.index === this.pages.length - 1)
+    if (this.pages.length > 2) {
+      nav.push(
+        ButtonBuilder.from(this.firstBtn).setDisabled(disabled || this.index === 0),
+        ButtonBuilder.from(this.prevBtn).setDisabled(disabled || this.index === 0),
+        ButtonBuilder.from(this.nextBtn).setDisabled(disabled || this.index === this.pages.length - 1),
+        ButtonBuilder.from(this.lastBtn).setDisabled(disabled || this.index === this.pages.length - 1)
+      );
+    } else if (this.pages.length === 2) {
+      nav.push(
+        ButtonBuilder.from(this.prevBtn).setDisabled(disabled || this.index === 0),
+        ButtonBuilder.from(this.nextBtn).setDisabled(disabled || this.index === 1)
       );
     }
 
-    if (this.streaming && !this.processKilled) {
-      row.addComponents(ButtonBuilder.from(this.stop).setDisabled(disabled));
+    if (!this.streaming && this.onRefresh) {
+      actions.push(ButtonBuilder.from(this.refreshBtn).setDisabled(disabled));
     }
 
-    return row.components.length ? row : null;
+    if (this.streaming && !this.processKilled) {
+      actions.push(ButtonBuilder.from(this.stopBtn).setDisabled(disabled));
+    }
+
+    const showDelete = !this.ephemeral && (this.pages.length > 1 || this.isShell() || Boolean(this.onRefresh));
+    if (showDelete) {
+      actions.push(ButtonBuilder.from(this.deleteBtn).setDisabled(disabled));
+    }
+
+    const total = nav.length + actions.length;
+    if (total === 0) return [];
+
+    if (total <= 5) {
+      return [new ActionRowBuilder<ButtonBuilder>().addComponents(...nav, ...actions)];
+    }
+
+    const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+    if (nav.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...nav));
+    if (actions.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...actions));
+    return rows;
   }
 
   /** Call when the process finished (or was killed). Shows the last output and removes the Stop button. */

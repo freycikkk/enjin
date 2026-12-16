@@ -4,22 +4,25 @@ Enjin is an owner-only evaluation engine for Discord.js bots that provides a saf
 
 ## Features
 
-- JavaScript evaluation
+- JavaScript evaluation (`js`, `iife`) with eval flags (`--depth=N`, `--json`, `--silent`, `--file`) and execution timing
 - Shell command execution (PowerShell, Bash, Zsh)
 - HTTP requests (`curl`)
 - File inspection (`cat`)
 - Round-trip latency (`rtt`)
 - Shard and cluster inspection
-- Detailed info on guilds, channels, users, roles, emojis and invites
-- Memory, cache and process reports
-- Automatic pagination for long outputs, with controls that disable once they stop working
+- Detailed info on guilds, channels, users, members, roles, emojis, invites, messages, and channel permissions
+- Memory, cache and process reports with live `Refresh` controls
+- Automatic pagination (`First` / `Prev` / `Next` / `Last` / `Delete` / `Stop`), plus automatic file attachments for large outputs
+- File attachment input (text/code attachments on messages, replies, and slash commands)
 - Live-updating shell output
+- Slash command adapter (`Enjin.slashCommand()`, `enjin.runInteraction()`) for running without `MessageContent` intent
 - Run commands from a replied message, or when a message is edited
+- Three UI builder modes (`legacy`, `embed`, `container`)
 - Automatic sharding detection
   - Native `discord.js`
   - `discord-hybrid-sharding`
   - Single process
-- Secret value redaction
+- Secret value redaction and optional `process.env` auto-redaction (`redactEnv`)
 
 ## Installation
 
@@ -46,6 +49,7 @@ const enjin = new Enjin(client, {
   prefix: '!',
   aliases: ['enjin', 'debug'],
   secrets: ['SENSITIVE_VALUE'],
+  redactEnv: false,   // set to true to auto-redact non-trivial process.env values
   builder: 'legacy',  // 'legacy' | 'embed' | 'container'
   react: true,        // set to false to disable reacting entirely
   reactEmoji: '✅',    // custom emoji used on a successful run
@@ -59,6 +63,13 @@ client.on(Events.MessageCreate, async (message) => {
 // Provide the old message as second argument.
 client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
   await enjin.run(newMessage, oldMessage);
+});
+
+// Optional: register Enjin.slashCommand() and handle /enjin interactions.
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isChatInputCommand() && interaction.commandName === 'enjin') {
+    await enjin.runInteraction(interaction, { ephemeral: true });
+  }
 });
 
 client.login(process.env.BOT_TOKEN);
@@ -110,6 +121,8 @@ Example:
 | `user` | Full user info fetched from the API, by id or mention |
 | `member` | Guild specific info for a user: `member <guildId> <userId>` (roles, join date, permissions, voice, presence) |
 | `role` | Role info by id or mention |
+| `message` | Detailed message info by id, `<channelId> <messageId>`, link, or replied message |
+| `perms` | Effective channel permissions and overwrite diffs: `perms [channel] [user \| role]` |
 | `memory` | Very detailed memory report (RSS, V8 heap, heap spaces, system memory) |
 | `cache` | Count of everything in the client cache, combined across shards when sharded |
 | `process` | Detailed report of the running Node process |
@@ -122,6 +135,8 @@ Example:
 !enjin user @someone                  (no id = yourself)
 !enjin member <guildId> <userId>
 !enjin role @Moderators
+!enjin message https://discord.com/channels/123/456/789
+!enjin perms #general @someone
 !enjin emoji <:name:123456789012345678>
 !enjin emoji 🔥
 !enjin invite discord.gg/abc123

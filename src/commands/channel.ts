@@ -1,7 +1,7 @@
-import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
 import { parseSnowflake } from "../utils/snowflake.js";
+import { replyNotice, targetChannelId } from "../utils/ui.js";
 import { ChannelType, ForumLayoutType, SortOrderType, VideoQualityMode } from "discord.js";
 import { clip, date, duration, enumName, flags, list, num, str, yn } from "../utils/format.js";
 import { cacheSize, isUnknownArray, read, readBool, readNum, readStr } from "../utils/access.js";
@@ -20,19 +20,17 @@ import type { Context } from "../interface/Context.js";
  * have a bitrate and only threads have an archive state.
  */
 export const channel = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const trimmed = input?.trim();
   // In a link like /channels/GUILD/CHANNEL/MESSAGE the channel is the 2nd id.
   // DM links (/channels/@me/CHANNEL/MESSAGE) only have a channel id at index 0.
   const isGuildLink = trimmed?.includes("/channels/") && !trimmed.includes("/channels/@me/");
   const parsed = parseSnowflake(trimmed, isGuildLink ? 1 : 0);
   if (trimmed && !parsed) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid channel id.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid channel id.");
     return;
   }
 
-  const id = parsed ?? message.channelId;
+  const id = parsed ?? targetChannelId(ctx);
 
   let target = client.channels.cache.get(id);
 
@@ -45,7 +43,7 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
   }
 
   if (!target) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
     return;
   }
 
@@ -142,7 +140,7 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
 
   report.section("Bot Permissions").field("In This Channel", botPermissions(client, target));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };
 
 /** Channel flag names (pinned thread, require tag...) if the channel has any. */

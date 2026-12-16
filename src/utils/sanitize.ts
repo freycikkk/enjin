@@ -37,6 +37,7 @@ export function sanitize(value: string, secrets: string[] | undefined, token?: s
           // Plain numbers (ports, ids, timeouts) and file paths are settings too.
           if (/^\d+$/.test(s)) return false;
           if (/^[/\\~.]/.test(s)) return false;
+          if (/^[A-Za-z]:[/\\]/.test(s)) return false;
           return true;
         })
     ),

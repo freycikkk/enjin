@@ -77,11 +77,9 @@ async function readLimitedText(res: Response): Promise<{ text?: string; error?: 
  * Blocks private / local addresses (including redirects) so it can't reach internal services.
  */
 export const curl = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const rawUrl = input?.trim();
   if (!rawUrl) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing url to curl.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing url to curl.");
     return;
   }
 
@@ -92,7 +90,7 @@ export const curl = async (client: Client, ctx: Context, input: string | undefin
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const blocked = await assertSafeUrl(currentUrl);
       if (blocked) {
-        await replyNotice(message, ctx.builder, blocked);
+        await replyNotice(ctx, ctx.builder, blocked);
         return;
       }
 
@@ -108,7 +106,7 @@ export const curl = async (client: Client, ctx: Context, input: string | undefin
 
         if (!location) break;
         if (hop === MAX_REDIRECTS) {
-          await replyNotice(message, ctx.builder, "[ Enjin ] Too many redirects.");
+          await replyNotice(ctx, ctx.builder, "[ Enjin ] Too many redirects.");
           return;
         }
 
@@ -120,25 +118,25 @@ export const curl = async (client: Client, ctx: Context, input: string | undefin
     }
 
     if (!res) {
-      await replyNotice(message, ctx.builder, "[ Enjin ] Request failed.");
+      await replyNotice(ctx, ctx.builder, "[ Enjin ] Request failed.");
       return;
     }
 
     if (!res.ok) {
       const errorBody: { cancel(): Promise<unknown> } | null = res.body;
       await errorBody?.cancel().catch(() => {});
-      await replyNotice(message, ctx.builder, `[ Enjin ] HTTP ${res.status}: ${res.statusText}`);
+      await replyNotice(ctx, ctx.builder, `[ Enjin ] HTTP ${res.status}: ${res.statusText}`);
       return;
     }
 
     const { text, error } = await readLimitedText(res);
     if (error) {
-      await replyNotice(message, ctx.builder, error);
+      await replyNotice(ctx, ctx.builder, error);
       return;
     }
 
-    await sendResult(message, text ?? "", ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, text ?? "", ctx.secrets, client.token, "js", ctx.builder);
   } catch (err: unknown) {
-    await sendResult(message, err, ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, err, ctx.secrets, client.token, "js", ctx.builder);
   }
 };

@@ -203,18 +203,7 @@ function addCounts(report: InfoReport, c: CacheCounts) {
     .field("Avg Messages / Channel", c.channels ? (c.messages / c.channels).toFixed(1) : "N/A");
 }
 
-/**
- * `cache`
- *
- * Counts everything the client has cached: guilds, users, channels, members,
- * roles, messages, reactions and more. Useful to see where memory goes and
- * whether your sweepers / cache limits are doing their job.
- *
- * When the bot is sharded you also get the combined total of all shards or
- * clusters plus a small row for each one.
- */
-export const cache = async (client: Client, ctx: Context) => {
-  const { message } = ctx;
+async function buildCacheReport(client: Client): Promise<InfoReport> {
   const meta = (client as EngineClient).__Enjin;
 
   const local = collectCounts(client);
@@ -268,5 +257,24 @@ export const cache = async (client: Client, ctx: Context) => {
     report.section(`All ${unit}s Combined`).field("Error", err instanceof Error ? err.message : String(err));
   }
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  return report;
+}
+
+/**
+ * `cache`
+ *
+ * Counts everything the client has cached: guilds, users, channels, members,
+ * roles, messages, reactions and more. Useful to see where memory goes and
+ * whether your sweepers / cache limits are doing their job.
+ *
+ * When the bot is sharded you also get the combined total of all shards or
+ * clusters plus a small row for each one.
+ */
+export const cache = async (client: Client, ctx: Context) => {
+  const report = await buildCacheReport(client);
+
+  await sendReport(ctx, report, ctx.secrets, client.token, {
+    ...(ctx.builder ? { builder: ctx.builder } : {}),
+    onRefresh: () => buildCacheReport(client),
+  });
 };

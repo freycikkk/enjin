@@ -1,6 +1,6 @@
-import { replyNotice } from "../utils/ui.js";
 import { sendReport } from "../utils/respond.js";
 import { InfoReport } from "../class/InfoReport.js";
+import { replyNotice, targetAuthorId } from "../utils/ui.js";
 import { date, flags, hex, str, yn } from "../utils/format.js";
 import { parseSnowflake, snowflakeTime } from "../utils/snowflake.js";
 
@@ -17,23 +17,21 @@ import type { Context } from "../interface/Context.js";
  * nickname...) use the `member` command.
  */
 export const user = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const trimmed = input?.trim();
   const parsed = parseSnowflake(trimmed);
   if (trimmed && !parsed) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid user id.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid user id.");
     return;
   }
 
-  const id = parsed ?? message.author.id;
+  const id = parsed ?? targetAuthorId(ctx);
 
   let target: User;
   try {
     // force: true skips the cache so banner and accent colour are included.
     target = await client.users.fetch(id, { force: true });
   } catch {
-    await replyNotice(message, ctx.builder, `[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
+    await replyNotice(ctx, ctx.builder, `[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
     return;
   }
 
@@ -58,5 +56,5 @@ export const user = async (client: Client, ctx: Context, input: string | undefin
     .section("Badges")
     .field("Public Flags", flags(target.flags?.toArray() ?? []));
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };

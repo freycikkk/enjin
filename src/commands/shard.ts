@@ -1,6 +1,7 @@
 import { replyNotice } from "../utils/ui.js";
 import { sendResult } from "../utils/respond.js";
 import { CodeBlock } from "../utils/codeBlock.js";
+import { parseEvalFlags } from "../utils/evalFlags.js";
 import util from "node:util";
 
 import type { Client } from "discord.js";
@@ -41,10 +42,8 @@ function isNestedArray(values: unknown[]): values is unknown[][] {
  * (e.g. `client.guilds.cache.size`) or statements with `return`.
  */
 export const shard = async (client: Client, ctx: Context, rawCode: string | undefined) => {
-  const { message } = ctx;
-
   if (!rawCode?.trim()) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
     return;
   }
 
@@ -53,16 +52,19 @@ export const shard = async (client: Client, ctx: Context, rawCode: string | unde
 
   // No sharding in use, there is nobody to broadcast to.
   if (!meta || meta.shardType === "none") {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Shard manager not found.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Shard manager not found.");
     return;
   }
 
-  const parsed = CodeBlock.parse(rawCode);
-  const code = (parsed?.content ?? rawCode).trim();
+  const { code: rawBody, depth, json, silent, file } = parseEvalFlags(rawCode);
+  const parsed = CodeBlock.parse(rawBody);
+  const code = (parsed?.content ?? rawBody).trim();
   if (!code) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
     return;
   }
+
+  const started = performance.now();
 
   try {
     let results: unknown[];
@@ -76,6 +78,9 @@ export const shard = async (client: Client, ctx: Context, rawCode: string | unde
       results = await client.shard.broadcastEval(evalOnShard, { context: code });
     }
 
+    const durationMs = performance.now() - started;
+    if (silent) return;
+
     // Shards that returned nothing (undefined) are left out of the total.
     const valid = results.filter((v) => v !== undefined);
 
@@ -88,17 +93,42 @@ export const shard = async (client: Client, ctx: Context, rawCode: string | unde
       total = valid.flat();
     }
 
+    if (json) {
+      await sendResult(ctx, { total, results }, ctx.secrets, client.token, {
+        lang: "json",
+        ...(ctx.builder ? { builder: ctx.builder } : {}),
+        durationMs,
+        ...(depth !== undefined ? { depth } : {}),
+        json: true,
+        file,
+      });
+      return;
+    }
+
+    const inspectOpts = depth !== undefined ? { ...INSPECT_OPTIONS, depth } : INSPECT_OPTIONS;
     const unit = meta.shardType === "hybrid" ? "CLUSTER" : "SHARD";
 
     const output = [
       "// TOTAL",
-      util.inspect(total, INSPECT_OPTIONS),
+      util.inspect(total, inspectOpts),
       "",
-      ...results.map((value, index) => `// #${index} ${unit}\n` + util.inspect(value, INSPECT_OPTIONS)),
+      ...results.map((value, index) => `// #${index} ${unit}\n` + util.inspect(value, inspectOpts)),
     ].join("\n\n");
 
-    await sendResult(message, output, ctx.secrets, client.token, "js", ctx.builder);
+    await sendResult(ctx, output, ctx.secrets, client.token, {
+      lang: "js",
+      ...(ctx.builder ? { builder: ctx.builder } : {}),
+      durationMs,
+      file,
+    });
   } catch (err: unknown) {
-    await sendResult(message, err, ctx.secrets, client.token, "js", ctx.builder);
+    const durationMs = performance.now() - started;
+    await sendResult(ctx, err, ctx.secrets, client.token, {
+      lang: "js",
+      ...(ctx.builder ? { builder: ctx.builder } : {}),
+      durationMs,
+      ...(depth !== undefined ? { depth } : {}),
+      file,
+    });
   }
 };

@@ -1,4 +1,4 @@
-import { buildTextEditPayload, buildTextReplyPayload } from "../utils/ui.js";
+import { buildTextEditPayload, buildTextReplyPayload, sendContextReply } from "../utils/ui.js";
 
 import type { Client } from "discord.js";
 import type { Context } from "../interface/Context.js";
@@ -10,12 +10,11 @@ import type { Context } from "../interface/Context.js";
  * This is more honest than `client.ws.ping`, which is only the heartbeat latency.
  */
 export const rtt = async (client: Client, ctx: Context) => {
-  const { message } = ctx;
   const builder = ctx.builder ?? "legacy";
   const prefix = builder === "legacy" ? "[ Enjin ] " : "";
 
   let output = `${prefix}Calculating round-trip time...\n`;
-  const statusMsg = await message.reply(buildTextReplyPayload(builder, "Gateway RTT", output));
+  const statusMsg = await sendContextReply(ctx, buildTextReplyPayload(builder, "Gateway RTT", output));
 
   // Only successful readings go here, failed ones are skipped in the average.
   const latencies: number[] = [];

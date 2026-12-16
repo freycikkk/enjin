@@ -19,11 +19,9 @@ import type { Context } from "../interface/Context.js";
  * the channel it points to, who made it, and approximate member counts.
  */
 export const invite = async (client: Client, ctx: Context, input: string | undefined) => {
-  const { message } = ctx;
-
   const code = input?.trim();
   if (!code) {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Missing invite code or link.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing invite code or link.");
     return;
   }
 
@@ -32,7 +30,7 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
     // discord.js extracts the code from links for us.
     data = await client.fetchInvite(code);
   } catch {
-    await replyNotice(message, ctx.builder, "[ Enjin ] Invalid or expired invite.");
+    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid or expired invite.");
     return;
   }
 
@@ -105,5 +103,5 @@ export const invite = async (client: Client, ctx: Context, input: string | undef
       .field("Description", clip(event.description));
   }
 
-  await sendReport(message, report, ctx.secrets, client.token, ctx.builder);
+  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
 };
