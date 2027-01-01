@@ -57,13 +57,12 @@
     "discord.js": "^14.29.0"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@trivago/prettier-plugin-sort-imports": "^7.0.0",
+    "tsup": "^9.0.0",
     "oxlint": "^1.100.0",
     "prettier": "^3.10.3",
-    "tsup": "^9.0.0",
     "typescript": "^7.1.2",
-    "type-coverage": "^2.32.0"
+    "type-coverage": "^2.32.0",
+    "@trivago/prettier-plugin-sort-imports": "^7.0.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
