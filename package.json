@@ -1,7 +1,7 @@
 {
   "name": "@freycikkk/enjin",
   "type": "module",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "A lightweight evaluation engine for Discord.js bots.",
   "exports": {
     ".": {
@@ -41,31 +41,31 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "lint": "prettier --check . && tsc --noEmit",
-    "format": "eslint . --fix && prettier --log-level error --write .",
-    "build": "tsc",
-    "prepublishOnly": "npm run build",
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('.test-dist', { recursive: true, force: true }); })\"",
+    "lint": "prettier --check . && oxlint . && tsc --noEmit",
+    "format": "oxlint --fix . && prettier --log-level error --write .",
+    "build": "npm run clean && tsup && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build",
     "pack": "npm pack",
-    "typecheck": "tsc --noEmit && type-coverage --project . --strict --at-least 100"
+    "test": "tsc -p tsconfig.test.json && node --test \".test-dist/tests/**/*.test.js\"",
+    "typecheck": "tsc --noEmit && type-coverage --project tsconfig.build.json --strict --at-least 100"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
-    "discord-hybrid-sharding": "^3.0.1",
-    "discord.js": "^14.27.0"
+    "discord.js": "^14.29.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@trivago/prettier-plugin-sort-imports": "^6.0.2",
-    "eslint": "^10.11.0",
-    "eslint-plugin-react-hooks": "^7.1.1",
-    "eslint-plugin-react-refresh": "^0.5.7",
-    "eslint-plugin-simple-import-sort": "^14.0.0",
-    "globals": "^17.13.0",
-    "prettier": "^3.9.9",
-    "typescript": "^6.0.3",
-    "type-coverage": "^2.30.2",
-    "typescript-eslint": "^8.71.0"
+    "@trivago/prettier-plugin-sort-imports": "^7.0.0",
+    "oxlint": "^1.100.0",
+    "prettier": "^3.10.3",
+    "tsup": "^9.0.0",
+    "typescript": "^7.1.2",
+    "type-coverage": "^2.32.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

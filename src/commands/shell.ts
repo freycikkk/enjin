@@ -1,97 +1,163 @@
-import { replyNotice } from "../utils/ui.js";
-import { sanitize } from "../utils/sanitize.js";
-import { CodeBlock } from "../utils/codeBlock.js";
-import { Paginator } from "../utils/paginator.js";
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { createSanitizer } from "../security/sanitizer.js";
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_PAGE_SIZE } from "../ui/constants.js";
+import { Paginator } from "../ui/paginator.js";
+import { replyNotice } from "../ui/transport.js";
+import { parseCodeBlock } from "../utils/codeBlock.js";
 
+import type { Context } from "../core/context.js";
 import type { Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
 
-// A command is force stopped after 60 seconds so it can't run forever.
-const HARD_TIMEOUT = 60_000;
+const HARD_TIMEOUT_MS = 60_000;
+const KILL_ESCALATION_MS = 2_000;
+
+function resolveShellInvocation(command: string): { shellPath: string; args: string[]; isWin: boolean } {
+  const isWin = process.platform === "win32";
+  const shellPath = isWin ? process.env["SHELL"] || "powershell" : process.env["SHELL"] || "/bin/sh";
+  const isPowerShell = /(?:^|[/\\])(powershell|pwsh)(?:\.exe)?$/i.test(shellPath);
+  const isCmd = /(?:^|[/\\])cmd(?:\.exe)?$/i.test(shellPath);
+
+  if (isPowerShell) {
+    return { shellPath, args: ["-NoProfile", "-NonInteractive", "-Command", command], isWin };
+  }
+  if (isCmd) {
+    return { shellPath, args: ["/d", "/s", "/c", command], isWin };
+  }
+  return { shellPath, args: ["-c", command], isWin };
+}
+
+function createLinePrefixer(prefix: string, emit: (text: string) => void): (chunk: string) => void {
+  let atLineStart = true;
+
+  return (chunk: string): void => {
+    if (!chunk) return;
+    let out = "";
+    for (let i = 0; i < chunk.length; i++) {
+      const ch = chunk[i] ?? "";
+      if (atLineStart) {
+        out += prefix;
+        atLineStart = false;
+      }
+      out += ch;
+      if (ch === "\n") {
+        atLineStart = true;
+      }
+    }
+    emit(out);
+  };
+}
+
+/** Terminates the spawned process tree cleanly on Windows and POSIX, with SIGKILL escalation. */
+function killProcessTree(proc: ChildProcessWithoutNullStreams | null, isWin: boolean): void {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+
+  if (isWin && proc.pid !== undefined) {
+    const killer = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+    killer.once("error", () => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    });
+    return;
+  }
+
+  const sendSignal = (signal: NodeJS.Signals): void => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    try {
+      if (proc.pid !== undefined) {
+        process.kill(-proc.pid, signal);
+      } else {
+        proc.kill(signal);
+      }
+    } catch {
+      try {
+        proc.kill(signal);
+      } catch {
+        // Process already exited.
+      }
+    }
+  };
+
+  sendSignal("SIGTERM");
+
+  const escalation = setTimeout(() => {
+    sendSignal("SIGKILL");
+  }, KILL_ESCALATION_MS);
+  escalation.unref();
+}
 
 /**
- * `shell <command>`  (aliases: sh, bash, zsh, ps, powershell, exec)
- * Runs a command in your default shell and streams the output into a message
- * that updates live. Press Stop to kill it.
- *
- * Uses `process.env.SHELL`, or PowerShell on Windows (falling back to `/bin/sh` on POSIX).
+ * `shell <command>` (aliases: sh, bash, zsh, ps, powershell, exec)
+ * Executes a shell command and streams sanitized output into a live-updating paginator.
  */
-export const shell = async (client: Client, ctx: Context, rawCode: string | undefined) => {
+export async function shell(client: Client, ctx: Context, rawCode: string | undefined): Promise<void> {
   if (!rawCode?.trim()) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing command.");
+    await replyNotice(ctx, "[ Enjin ] Missing command.");
     return;
   }
 
-  const isWin = process.platform === "win32";
-  const shellPath = isWin ? process.env.SHELL || "powershell" : process.env.SHELL || "/bin/sh";
-  const isPowerShell = /(?:^|[/\\])(powershell|pwsh)(?:\.exe)?$/i.test(shellPath);
-
-  const parsed = CodeBlock.parse(rawCode);
-  const code = (parsed?.content ?? rawCode).trim();
+  const block = parseCodeBlock(rawCode);
+  const code = (block?.content ?? rawCode).trim();
   if (!code) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing command.");
+    await replyNotice(ctx, "[ Enjin ] Missing command.");
     return;
   }
 
+  const { shellPath, args, isWin } = resolveShellInvocation(code);
+  const redact = createSanitizer(ctx.secrets, client.token);
   let proc: ChildProcessWithoutNullStreams | null = null;
 
-  // Streaming paginator: redacts secrets/token and lets Stop kill the process.
-  const paginator = new Paginator(
+  const paginator = new Paginator({
     ctx,
-    undefined,
-    "sh",
-    1900,
-    () => kill(proc),
-    600000,
-    (text) => sanitize(text, ctx.secrets, client.token),
-    ctx.builder ?? "legacy"
-  );
+    mode: "streaming",
+    lang: "sh",
+    limit: DEFAULT_PAGE_SIZE,
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+    sanitizer: redact,
+    killProcess: () => killProcessTree(proc, isWin),
+  });
   await paginator.init();
 
   paginator.append(`$ ${code}\n`);
 
-  proc = spawn(shellPath, isPowerShell ? ["-NoProfile", "-NonInteractive", "-Command", code] : ["-c", code], {
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
+  const writeStderr = createLinePrefixer("[stderr] ", (text) => paginator.append(text));
+
+  proc = spawn(shellPath, args, {
     stdio: "pipe",
+    detached: !isWin,
   });
 
-  // Safety net, see HARD_TIMEOUT.
   const timeout = setTimeout(() => {
-    kill(proc);
-  }, HARD_TIMEOUT);
+    killProcessTree(proc, isWin);
+  }, HARD_TIMEOUT_MS);
 
-  proc.stdout.on("data", (d: Buffer) => {
-    paginator.append(d.toString());
+  proc.stdout.on("data", (chunk: Buffer) => {
+    paginator.append(stdoutDecoder.write(chunk));
   });
 
-  // Errors are tagged so they stand out from normal output.
-  proc.stderr.on("data", (d: Buffer) => {
-    paginator.append(`[stderr] ${d.toString()}`);
+  proc.stderr.on("data", (chunk: Buffer) => {
+    writeStderr(stderrDecoder.write(chunk));
   });
 
-  // Normal end: show the exit code and remove the Stop button.
-  proc.on("close", (exitCode) => {
+  proc.once("close", (exitCode) => {
     clearTimeout(timeout);
+    const tailOut = stdoutDecoder.end();
+    const tailErr = stderrDecoder.end();
+    if (tailOut) paginator.append(tailOut);
+    if (tailErr) writeStderr(tailErr);
     paginator.append(`\n[status] process exited with code ${exitCode}`);
     paginator.markProcessKilled();
   });
 
-  // The process could not even start (shell not found, etc).
-  proc.on("error", (err) => {
+  proc.once("error", (err) => {
     clearTimeout(timeout);
     paginator.append(`\n[error]\n${String(err)}`);
     paginator.markProcessKilled();
   });
-};
-
-/** Stops the process tree cleanly on both Windows and POSIX. */
-function kill(proc: ChildProcessWithoutNullStreams | null) {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
-
-  if (process.platform === "win32" && proc.pid) {
-    spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-  } else {
-    proc.kill("SIGTERM");
-  }
 }

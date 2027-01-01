@@ -1,25 +1,32 @@
-/** Helpers for markdown code blocks. */
-export class CodeBlock {
-  /**
-   * Takes the code out of a fenced block:
-   *   ```js
-   *   console.log(1)
-   *   ```
-   * gives `{ lang: "js", content: "console.log(1)" }`.
-   * Returns null if the text isn't one single fenced block, so callers can use the raw text instead.
-   */
-  static parse(input: string) {
-    const trimmed = input.trim();
-    const multiline = trimmed.match(/^```([^\s`]+)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
-    if (multiline) {
-      return { lang: multiline[1] ?? "", content: multiline[2] ?? "" };
-    }
+export interface ParsedCodeBlock {
+  readonly lang: string;
+  readonly content: string;
+}
 
-    const singleline = trimmed.match(/^```([^\n\r`]+)```$/);
-    if (singleline) {
-      return { lang: "", content: singleline[1] ?? "" };
-    }
+const MULTILINE_FENCE = /^```([^\s`]+)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/;
+const SINGLELINE_FENCE = /^```([^\n\r`]+)```$/;
 
-    return null;
+/**
+ * Extracts code and optional language tag from a single fenced markdown block.
+ * Returns `null` when the text is not a single fenced code block.
+ */
+export function parseCodeBlock(input: string): ParsedCodeBlock | null {
+  const trimmed = input.trim();
+
+  const multiline = trimmed.match(MULTILINE_FENCE);
+  if (multiline) {
+    return { lang: multiline[1] ?? "", content: multiline[2] ?? "" };
   }
+
+  const singleline = trimmed.match(SINGLELINE_FENCE);
+  if (singleline) {
+    return { lang: "", content: singleline[1] ?? "" };
+  }
+
+  return null;
+}
+
+/** Prevents triple backticks inside output from breaking out of a Discord code block. */
+export function escapeCodeBlock(text: string): string {
+  return text.replace(/```/g, "``\u200b`");
 }

@@ -1,54 +1,38 @@
-import { replyNotice } from "../utils/ui.js";
-import { sendResult } from "../utils/respond.js";
-import { CodeBlock } from "../utils/codeBlock.js";
-import { parseEvalFlags } from "../utils/evalFlags.js";
+import { getReplyMessage } from "../core/context.js";
+import { sendResult } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
+import { parseEvalInput, runIifeEval } from "../utils/eval.js";
 
+import type { Context } from "../core/context.js";
 import type { Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
 
 /**
  * `iife [--depth=N] [--json] [--silent] [--file] <code>`
- * Like `js`, but the code runs inside its own async function, so you can use
- * `await` and `return` at the top level and your variables don't leak out.
+ * Runs JavaScript inside its own async IIFE with `client`, `ctx`, and `message`
+ * in scope. Supports top-level `await`/`return` and auto-returns single expressions.
  */
-export const iife = async (client: Client, ctx: Context, rawCode: string | undefined) => {
-  const { message } = ctx;
-  void message;
-
+export async function iife(client: Client, ctx: Context, rawCode: string | undefined): Promise<void> {
   if (!rawCode?.trim()) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, "[ Enjin ] Missing code to execute.");
     return;
   }
 
-  const { code: rawBody, depth, json, silent, file } = parseEvalFlags(rawCode);
-  const parsed = CodeBlock.parse(rawBody);
-  const code = (parsed?.content ?? rawBody).trim();
-  if (!code) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
+  const { body, depth, json, silent, file } = parseEvalInput(rawCode);
+  if (!body) {
+    await replyNotice(ctx, "[ Enjin ] Missing code to execute.");
     return;
   }
 
   const started = performance.now();
 
   try {
-    let fn: () => Promise<unknown>;
-
-    try {
-      // Compile as an expression first without running it, so runtime SyntaxErrors don't run twice.
-      fn = eval(`(async () => {\nreturn (\n${code}\n);\n})`);
-    } catch (err: unknown) {
-      if (!(err instanceof SyntaxError)) throw err;
-      fn = eval(`(async () => {\n${code}\n})`);
-    }
-
-    let result: unknown = await fn();
+    let result = await runIifeEval(client, ctx, getReplyMessage(ctx), body);
     const durationMs = performance.now() - started;
     if (silent) return;
 
     if (typeof result === "function") result = result.toString();
-    await sendResult(ctx, result, ctx.secrets, client.token, {
+    await sendResult(ctx, result, client.token, {
       lang: "js",
-      ...(ctx.builder ? { builder: ctx.builder } : {}),
       durationMs,
       ...(depth !== undefined ? { depth } : {}),
       json,
@@ -56,12 +40,11 @@ export const iife = async (client: Client, ctx: Context, rawCode: string | undef
     });
   } catch (err: unknown) {
     const durationMs = performance.now() - started;
-    await sendResult(ctx, err, ctx.secrets, client.token, {
+    await sendResult(ctx, err, client.token, {
       lang: "js",
-      ...(ctx.builder ? { builder: ctx.builder } : {}),
       durationMs,
       ...(depth !== undefined ? { depth } : {}),
       file,
     });
   }
-};
+}

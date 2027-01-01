@@ -1,56 +1,41 @@
 import { MessageType } from "discord.js";
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
-import { parseSnowflake } from "../utils/snowflake.js";
-import { replyNotice, targetChannelId } from "../utils/ui.js";
-import { bytes, clip, date, enumName, flags, list, num, str, yn } from "../utils/format.js";
+import { getChannelId } from "../core/context.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
+import { fetchChannel } from "../utils/discordLookup.js";
+import { bytes, clip, date, enumName, flags, list, num, yn } from "../utils/format.js";
+import { parseChannelOrMessageIds, parseSnowflake } from "../utils/snowflake.js";
 
+import type { Context } from "../core/context.js";
 import type { Client, Message } from "discord.js";
-import type { Context } from "../interface/Context.js";
 
 /**
- * `message [channelId] <messageId | link>`
- *
- * Fetches and inspects any message by ID, `<channelId> <messageId>`, or Discord message URL.
- * With no argument when replying to a message, inspects the replied-to message.
+ * `message [channelId] <messageId | link>` (alias: `msg`)
+ * Fetches and inspects any message by ID, `<channelId> <messageId>`, link, or replied message.
  */
-export const messageCommand = async (client: Client, ctx: Context, input: string | undefined) => {
+export async function messageCommand(client: Client, ctx: Context, input: string | undefined): Promise<void> {
   const trimmed = input?.trim();
   let channelId: string | null = null;
   let messageId: string | null = null;
 
   if (trimmed) {
-    const ids = trimmed.match(/\d{15,21}/g) ?? [];
-    if (trimmed.includes("/channels/@me/")) {
-      channelId = ids[0] ?? null;
-      messageId = ids[1] ?? null;
-    } else if (trimmed.includes("/channels/")) {
-      channelId = ids[1] ?? null;
-      messageId = ids[2] ?? null;
-    } else if (ids.length >= 2) {
-      channelId = ids[0] ?? null;
-      messageId = ids[1] ?? null;
-    } else if (ids.length === 1) {
-      channelId = targetChannelId(ctx);
-      messageId = ids[0] ?? null;
-    }
-  } else if (ctx.message?.reference?.messageId) {
+    const parsed = parseChannelOrMessageIds(trimmed);
+    channelId = parsed.channelId ?? (parsed.messageId ? getChannelId(ctx) : null);
+    messageId = parsed.messageId;
+  } else if (ctx.kind === "message" && ctx.message.reference?.messageId) {
     channelId = ctx.message.reference.channelId;
     messageId = ctx.message.reference.messageId;
   }
 
   if (!channelId || !messageId) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Usage: `message [channelId] <messageId | link>`");
+    await replyNotice(ctx, "[ Enjin ] Usage: `message [channelId] <messageId | link>`");
     return;
   }
 
-  let ch = client.channels.cache.get(channelId);
-  if (!ch) {
-    ch = (await client.channels.fetch(channelId).catch(() => null)) ?? undefined;
-  }
-
-  if (!ch || !("messages" in ch)) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Channel not found or has no messages.");
+  const ch = await fetchChannel(client, channelId);
+  if (!ch || !ch.isTextBased()) {
+    await replyNotice(ctx, "[ Enjin ] Channel not found or has no messages.");
     return;
   }
 
@@ -60,7 +45,7 @@ export const messageCommand = async (client: Client, ctx: Context, input: string
   }
 
   if (!target) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Message not found or bot lacks ReadMessageHistory.");
+    await replyNotice(ctx, "[ Enjin ] Message not found or bot lacks ReadMessageHistory.");
     return;
   }
 
@@ -84,11 +69,9 @@ export const messageCommand = async (client: Client, ctx: Context, input: string
     .optional("Interaction ID", target.interactionMetadata?.id)
     .optional("Reference Message", parseSnowflake(target.reference?.messageId))
     .optional("Thread ID", target.thread?.id)
-
     .section("Content")
     .field("Length", `${num(target.content.length)} chars`)
     .field("Preview", clip(target.content, 300))
-
     .section("Payloads")
     .field("Attachments", target.attachments.size ? `${target.attachments.size} (${list(attachments, 10)})` : "0")
     .field("Embeds", num(target.embeds.length))
@@ -99,7 +82,7 @@ export const messageCommand = async (client: Client, ctx: Context, input: string
     .optional("Poll Question", target.poll?.question.text ?? undefined)
     .field("Mentions Users / Roles", `${num(target.mentions.users.size)} / ${num(target.mentions.roles.size)}`)
     .field("Mentioned Everyone", yn(target.mentions.everyone))
-    .optional("Nonce", str(target.nonce) === "None" ? undefined : str(target.nonce));
+    .optional("Nonce", target.nonce === null ? undefined : String(target.nonce));
 
-  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
-};
+  await sendReport(ctx, report, client.token);
+}

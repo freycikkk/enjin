@@ -1,2 +1,8 @@
+dist/
+.test-dist/
+coverage/
+graphify-out/
+.agents/
+node_modules/
 package-lock.json
 README.md

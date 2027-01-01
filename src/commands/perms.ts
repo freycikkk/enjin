@@ -1,10 +1,13 @@
+import { getAuthorId, getChannelId } from "../core/context.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
 import { cacheSize } from "../utils/access.js";
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
+import { fetchChannel, fetchMember, fetchRole } from "../utils/discordLookup.js";
 import { flags, num, yn } from "../utils/format.js";
-import { replyNotice, targetAuthorId, targetChannelId } from "../utils/ui.js";
+import { extractSnowflakes } from "../utils/snowflake.js";
 
-import type { Context } from "../interface/Context.js";
+import type { Context } from "../core/context.js";
 import type { Client, GuildMember, Role } from "discord.js";
 
 const KEY_PERMS = [
@@ -20,18 +23,15 @@ const KEY_PERMS = [
 ] as const;
 
 /**
- * `perms [channel] [user | role]`
- *
- * Computes effective permissions in a guild channel for a member or role,
- * and shows which permissions were granted or denied by channel overwrites.
- * Defaults to the current channel and the command author.
+ * `perms [channel] [user | role]` (alias: `permissions`)
+ * Computes effective channel permissions and overwrite diffs for a member or role.
  */
-export const perms = async (client: Client, ctx: Context, input: string | undefined) => {
+export async function perms(client: Client, ctx: Context, input: string | undefined): Promise<void> {
   const trimmed = input?.trim();
-  const ids = trimmed?.match(/\d{15,21}/g) ?? [];
+  const ids = extractSnowflakes(trimmed);
 
-  if (trimmed && !ids.length) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Usage: `perms [channel] [user | role]`");
+  if (trimmed && ids.length === 0) {
+    await replyNotice(ctx, "[ Enjin ] Usage: `perms [channel] [user | role]`");
     return;
   }
 
@@ -39,67 +39,62 @@ export const perms = async (client: Client, ctx: Context, input: string | undefi
   let targetId: string;
 
   if (ids.length >= 2) {
-    channelId = ids[0] ?? targetChannelId(ctx);
-    targetId = ids[1] ?? targetAuthorId(ctx);
+    channelId = ids[0] ?? getChannelId(ctx);
+    targetId = ids[1] ?? getAuthorId(ctx);
   } else if (ids.length === 1) {
-    channelId = targetChannelId(ctx);
-    targetId = ids[0] ?? targetAuthorId(ctx);
+    channelId = getChannelId(ctx);
+    targetId = ids[0] ?? getAuthorId(ctx);
   } else {
-    channelId = targetChannelId(ctx);
-    targetId = targetAuthorId(ctx);
+    channelId = getChannelId(ctx);
+    targetId = getAuthorId(ctx);
   }
 
-  let channel = client.channels.cache.get(channelId);
-  if (!channel) {
-    channel = (await client.channels.fetch(channelId).catch(() => null)) ?? undefined;
-  }
-
-  if (!channel) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Channel not found.");
+  const targetChannel = await fetchChannel(client, channelId);
+  if (!targetChannel) {
+    await replyNotice(ctx, "[ Enjin ] Channel not found.");
     return;
   }
 
-  if (channel.isDMBased()) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Direct message channels do not have guild permissions.");
+  if (targetChannel.isDMBased()) {
+    await replyNotice(ctx, "[ Enjin ] Direct message channels do not have guild permissions.");
     return;
   }
 
-  const guild = channel.guild;
+  const targetGuild = targetChannel.guild;
   const isRoleMention = Boolean(trimmed?.includes(`<@&${targetId}>`));
 
   let roleTarget: Role | null = null;
   let memberTarget: GuildMember | null = null;
 
   if (isRoleMention) {
-    roleTarget = guild.roles.cache.get(targetId) ?? (await guild.roles.fetch(targetId).catch(() => null));
+    roleTarget = await fetchRole(targetGuild, targetId);
   } else {
-    memberTarget = guild.members.cache.get(targetId) ?? (await guild.members.fetch(targetId).catch(() => null));
+    memberTarget = await fetchMember(targetGuild, targetId);
     if (!memberTarget) {
-      roleTarget = guild.roles.cache.get(targetId) ?? (await guild.roles.fetch(targetId).catch(() => null));
+      roleTarget = await fetchRole(targetGuild, targetId);
     }
   }
 
-  const resolved =
-    memberTarget ?
-      {
+  const resolved = memberTarget
+    ? {
         subject: memberTarget,
         guildPerms: memberTarget.permissions,
         label: `${memberTarget.user.username} (${memberTarget.id}) [Member]`,
       }
-    : roleTarget ?
-      {
-        subject: roleTarget,
-        guildPerms: roleTarget.permissions,
-        label: `${roleTarget.name} (${roleTarget.id}) [Role]`,
-      }
-    : null;
+    : roleTarget
+      ? {
+          subject: roleTarget,
+          guildPerms: roleTarget.permissions,
+          label: `${roleTarget.name} (${roleTarget.id}) [Role]`,
+        }
+      : null;
 
   if (!resolved) {
-    await replyNotice(ctx, ctx.builder, `[ Enjin ] Member or role \`${targetId}\` not found in ${guild.name}.`);
+    await replyNotice(ctx, `[ Enjin ] Member or role \`${targetId}\` not found in ${targetGuild.name}.`);
     return;
   }
 
-  const effective = channel.permissionsFor(resolved.subject);
+  const effective = targetChannel.permissionsFor(resolved.subject);
   const { guildPerms } = resolved;
 
   const effectiveNames = effective.toArray();
@@ -109,22 +104,20 @@ export const perms = async (client: Client, ctx: Context, input: string | undefi
   const deniedByOverwrites = guildNames.filter((perm) => !effective.has(perm));
   const missingKey = KEY_PERMS.filter((perm) => !effective.has(perm));
 
-  const report = new InfoReport(`Permissions: ${channel.name}`)
+  const report = new InfoReport(`Permissions: ${targetChannel.name}`)
     .section("Target")
-    .field("Channel", `#${channel.name} (${channel.id})`)
-    .field("Guild", `${guild.name} (${guild.id})`)
+    .field("Channel", `#${targetChannel.name} (${targetChannel.id})`)
+    .field("Guild", `${targetGuild.name} (${targetGuild.id})`)
     .field("Subject", resolved.label)
     .field("Administrator", yn(effective.has("Administrator")))
-    .field("Channel Overwrites", num(cacheSize(channel, "permissionOverwrites")))
-
+    .field("Channel Overwrites", num(cacheSize(targetChannel, "permissionOverwrites")))
     .section("Effective Permissions")
     .field("Count", effectiveNames.length)
     .field("List", flags(effectiveNames, 60))
-
     .section("Overwrite Diffs")
     .field("Granted Here", flags(grantedByOverwrites, 30))
     .field("Denied Here", flags(deniedByOverwrites, 30))
     .field("Missing Key Perms", flags(missingKey, 20));
 
-  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
-};
+  await sendReport(ctx, report, client.token);
+}

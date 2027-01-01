@@ -1,65 +1,52 @@
-import { replyNotice } from "../utils/ui.js";
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
-import { snowflakeTime } from "../utils/snowflake.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
+import { fetchGuild, fetchMember, fetchUser } from "../utils/discordLookup.js";
 import { clip, date, flags, hex, list, str, yn } from "../utils/format.js";
+import { extractSnowflakes, snowflakeTime } from "../utils/snowflake.js";
 
-import type { Client, Guild } from "discord.js";
-import type { Context } from "../interface/Context.js";
+import type { Context } from "../core/context.js";
+import type { Client } from "discord.js";
 
 /**
  * `member <guildId> <userId>`
- *
- * Fetches a user as a member of a specific guild and shows the guild specific
- * data: nickname, join date, roles, permissions, voice state, presence...
- * Both ids are required, in that order. Mentions work for the user part.
- *
- * Steps:
- *   1. find the guild (cache first, then REST)
- *   2. fetch the member from that guild (REST, so it works even if not cached)
- *   3. fetch the user too, so banner / accent colour can be shown
+ * Displays guild-specific member data (nickname, join date, roles, permissions, voice, presence).
  */
-export const member = async (client: Client, ctx: Context, input: string | undefined) => {
-  // Pull every id out of the input. First is the guild, second is the user.
-  const ids = input?.match(/\d{15,21}/g) ?? [];
+export async function member(client: Client, ctx: Context, input: string | undefined): Promise<void> {
+  const ids = extractSnowflakes(input);
   const guildId = ids[0];
   const userId = ids[1];
 
   if (!guildId || !userId) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Usage: `member <guildId> <userId>`");
+    await replyNotice(ctx, "[ Enjin ] Usage: `member <guildId> <userId>`");
     return;
   }
 
-  let guild: Guild;
-  try {
-    guild = client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId));
-  } catch {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Guild not found. The bot has to be in it.");
+  const targetGuild = await fetchGuild(client, guildId);
+  if (!targetGuild) {
+    await replyNotice(ctx, "[ Enjin ] Guild not found. The bot has to be in it.");
     return;
   }
 
-  const target = await guild.members.fetch({ user: userId, force: true }).catch(() => null);
+  const target = await fetchMember(targetGuild, userId, true);
   if (!target) {
     await replyNotice(
       ctx,
-      ctx.builder,
-      `[ Enjin ] Member not found in ${guild.name}.\nUser id created: ${date(snowflakeTime(userId))}`
+      `[ Enjin ] Member not found in ${targetGuild.name}.\nUser id created: ${date(snowflakeTime(userId))}`
     );
     return;
   }
 
-  // A member's user object from the guild payload has no banner, fetch the full one.
-  const account = await client.users.fetch(userId, { force: true }).catch(() => target.user);
-
-  // Skip @everyone, it's on every member and only adds noise.
+  const account = (await fetchUser(client, userId, true)) ?? target.user;
   const roles = target.roles.cache
-    .filter((r) => r.id !== guild.id)
+    .filter((r) => r.id !== targetGuild.id)
     .sort((a, b) => b.position - a.position)
     .map((r) => r.name);
 
+  const permNames = target.permissions.toArray();
   const timeout = target.communicationDisabledUntil;
 
-  const report = new InfoReport(`Member: ${target.displayName} in ${guild.name}`)
+  const report = new InfoReport(`Member: ${target.displayName} in ${targetGuild.name}`)
     .section("Account")
     .field("Username", account.username)
     .field("User ID", account.id)
@@ -67,10 +54,9 @@ export const member = async (client: Client, ctx: Context, input: string | undef
     .field("Bot", yn(account.bot))
     .field("Public Flags", flags(account.flags?.toArray() ?? []))
     .field("Banner", str(account.bannerURL({ size: 1024 })))
-
     .section("Guild")
-    .field("Guild", `${guild.name} (${guild.id})`)
-    .field("Is Owner", yn(guild.ownerId === target.id))
+    .field("Guild", `${targetGuild.name} (${targetGuild.id})`)
+    .field("Is Owner", yn(targetGuild.ownerId === target.id))
     .field("Nickname", str(target.nickname))
     .field("Display Name", target.displayName)
     .field("Joined", date(target.joinedAt))
@@ -80,31 +66,26 @@ export const member = async (client: Client, ctx: Context, input: string | undef
     .field("Timed Out Until", timeout && timeout.getTime() > Date.now() ? date(timeout) : "No")
     .field("Colour", hex(target.displayColor))
     .field("Flags", flags(target.flags.toArray()))
-
     .section("Roles")
     .field("Highest Role", target.roles.highest.name)
     .field("Role Count", roles.length)
     .field("Roles", list(roles, 25))
-
     .section("Permissions")
     .field("Administrator", yn(target.permissions.has("Administrator")))
-    .field("Count", target.permissions.toArray().length)
-    .field("List", flags(target.permissions.toArray(), 60))
-
+    .field("Count", permNames.length)
+    .field("List", flags(permNames, 60))
     .section("Voice")
     .field("Channel", str(target.voice.channel?.name))
     .field("Muted / Deafened", `${yn(target.voice.mute)} / ${yn(target.voice.deaf)}`)
     .field("Streaming", yn(target.voice.streaming))
-
     .section("Presence")
     .field("Status", target.presence?.status ?? "Unknown (needs GuildPresences intent)")
     .field("Platforms", list(Object.keys(target.presence?.clientStatus ?? {})))
     .field("Activities", clip(target.presence?.activities.map((a) => a.name).join(", ")))
-
     .section("Bot Access")
     .field("Manageable", yn(target.manageable))
     .field("Kickable", yn(target.kickable))
     .field("Bannable", yn(target.bannable));
 
-  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
-};
+  await sendReport(ctx, report, client.token);
+}

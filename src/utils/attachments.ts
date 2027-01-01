@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readLimitedBody } from "./httpStream.js";
 
 import type { Attachment } from "discord.js";
 
@@ -40,7 +41,29 @@ const TEXT_CONTENT_TYPES = [
   "application/typescript",
   "application/x-sh",
   "application/xml",
-];
+] as const;
+
+function isDiscordCdnUrl(rawUrl: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  if (url.port !== "" && url.port !== "443") return null;
+
+  const host = url.hostname.toLowerCase();
+  const allowed =
+    host === "cdn.discordapp.com" ||
+    host === "media.discordapp.net" ||
+    host.endsWith(".discordapp.com") ||
+    host.endsWith(".discordapp.net");
+
+  return allowed ? url : null;
+}
 
 /** True when a Discord attachment is a reasonably sized text or code file. */
 export function isTextAttachment(attachment: Attachment): boolean {
@@ -55,27 +78,12 @@ export function isTextAttachment(attachment: Attachment): boolean {
   return TEXT_EXTENSIONS.has(ext);
 }
 
-/** Downloads a text attachment from Discord's CDN with size and host checks. */
+/** Downloads a text attachment from Discord's CDN with strict host, port, and size checks. */
 export async function readTextAttachment(attachment: Attachment): Promise<string | null> {
   if (!isTextAttachment(attachment)) return null;
 
-  let url: URL;
-  try {
-    url = new URL(attachment.url);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "https:") return null;
-  const host = url.hostname.toLowerCase();
-  if (
-    host !== "cdn.discordapp.com"
-    && host !== "media.discordapp.net"
-    && !host.endsWith(".discordapp.com")
-    && !host.endsWith(".discordapp.net")
-  ) {
-    return null;
-  }
+  const url = isDiscordCdnUrl(attachment.url);
+  if (!url) return null;
 
   try {
     const res = await fetch(url.toString(), {
@@ -84,23 +92,8 @@ export async function readTextAttachment(attachment: Attachment): Promise<string
     });
     if (!res.ok) return null;
 
-    const body: (AsyncIterable<unknown> & { cancel(): Promise<unknown> }) | null = res.body;
-    if (!body) return null;
-
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-
-    for await (const chunk of body) {
-      if (!(chunk instanceof Uint8Array)) continue;
-      total += chunk.byteLength;
-      if (total > MAX_ATTACHMENT_BYTES) {
-        await body.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(chunk);
-    }
-
-    return Buffer.concat(chunks).toString("utf8");
+    const result = await readLimitedBody(res, MAX_ATTACHMENT_BYTES);
+    return result.ok ? result.text : null;
   } catch {
     return null;
   }

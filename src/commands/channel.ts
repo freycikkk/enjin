@@ -1,137 +1,122 @@
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
-import { parseSnowflake } from "../utils/snowflake.js";
-import { replyNotice, targetChannelId } from "../utils/ui.js";
 import { ChannelType, ForumLayoutType, SortOrderType, VideoQualityMode } from "discord.js";
-import { clip, date, duration, enumName, flags, list, num, str, yn } from "../utils/format.js";
+import { getChannelId } from "../core/context.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
 import { cacheSize, isUnknownArray, read, readBool, readNum, readStr } from "../utils/access.js";
+import { fetchChannel } from "../utils/discordLookup.js";
+import { clip, date, duration, enumName, flags, list, num, str, yn } from "../utils/format.js";
+import { parseSnowflake } from "../utils/snowflake.js";
 
+import type { Context } from "../core/context.js";
 import type { Channel, Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
 
 /**
  * `channel [id]`
- *
- * Detailed info about any channel: text, voice, category, thread, forum, DM...
- * With no id it uses the channel the command was typed in. Also accepts
- * `<#id>` mentions and channel / message links.
- *
- * Which fields show up depends on the channel type, e.g. only voice channels
- * have a bitrate and only threads have an archive state.
+ * Displays detailed info about any channel (text, voice, thread, forum, media, DM)
+ * using native discord.js type guards for type-specific sections.
  */
-export const channel = async (client: Client, ctx: Context, input: string | undefined) => {
+export async function channel(client: Client, ctx: Context, input: string | undefined): Promise<void> {
   const trimmed = input?.trim();
-  // In a link like /channels/GUILD/CHANNEL/MESSAGE the channel is the 2nd id.
-  // DM links (/channels/@me/CHANNEL/MESSAGE) only have a channel id at index 0.
-  const isGuildLink = trimmed?.includes("/channels/") && !trimmed.includes("/channels/@me/");
+  const isGuildLink = Boolean(trimmed?.includes("/channels/") && !trimmed.includes("/channels/@me/"));
   const parsed = parseSnowflake(trimmed, isGuildLink ? 1 : 0);
+
   if (trimmed && !parsed) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid channel id.");
+    await replyNotice(ctx, "[ Enjin ] Invalid channel id.");
     return;
   }
 
-  const id = parsed ?? targetChannelId(ctx);
-
-  let target = client.channels.cache.get(id);
-
-  if (!target) {
-    try {
-      target = (await client.channels.fetch(id)) ?? undefined;
-    } catch {
-      target = undefined;
-    }
-  }
+  const id = parsed ?? getChannelId(ctx);
+  const target = await fetchChannel(client, id);
 
   if (!target) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
+    await replyNotice(ctx, "[ Enjin ] Channel not found. The bot can't see it or the id is wrong.");
     return;
   }
 
   const type = enumName(ChannelType, target.type);
-  const guildRef = read(target, "guild");
+  const name = "name" in target && typeof target.name === "string" ? target.name : undefined;
+  const guildRef = "guild" in target ? target.guild : undefined;
+  const parentId = "parentId" in target ? target.parentId : undefined;
+  const position = "position" in target && typeof target.position === "number" ? target.position : undefined;
 
-  const report = new InfoReport(`Channel: ${str(readStr(target, "name") ?? target.id)}`)
+  const report = new InfoReport(`Channel: ${str(name ?? target.id)}`)
     .section("General")
-    .field("Name", str(readStr(target, "name")))
+    .field("Name", str(name))
     .field("ID", target.id)
     .field("Type", `${type} (${target.type})`)
     .field("Created", date(target.createdAt))
     .field("URL", target.url)
-    .field("Guild", guildRef ? `${str(readStr(guildRef, "name"))} (${str(readStr(guildRef, "id"))})` : "None (DM)")
-    .field("Parent", str(readStr(target, "parentId")))
-    .field("Position", str(readNum(target, "position")))
+    .field("Guild", guildRef ? `${guildRef.name} (${guildRef.id})` : "None (DM)")
+    .field("Parent", str(parentId))
+    .field("Position", str(position))
     .field("Flags", flags(channelFlags(target)));
 
-  // Text-ish settings
   const topic = readStr(target, "topic");
-  if (topic !== undefined || readBool(target, "nsfw") !== undefined) {
+  const nsfw = readBool(target, "nsfw");
+  if (topic !== undefined || nsfw !== undefined) {
     report
       .section("Text Settings")
       .field("Topic", clip(topic))
-      .field("NSFW", yn(readBool(target, "nsfw")))
+      .field("NSFW", yn(nsfw))
       .field("Slowmode", slowmode(readNum(target, "rateLimitPerUser")))
       .field("Default Auto-Archive", archiveMinutes(readNum(target, "defaultAutoArchiveDuration")))
       .field("Last Message ID", str(readStr(target, "lastMessageId")))
       .field("Last Pin", date(readNum(target, "lastPinTimestamp")));
   }
 
-  // Voice / stage settings
-  if (readNum(target, "bitrate") !== undefined) {
-    const quality = readNum(target, "videoQualityMode");
+  if (target.isVoiceBased()) {
+    const userLimit = target.userLimit;
     report
       .section("Voice Settings")
-      .field("Bitrate", `${Math.round((readNum(target, "bitrate") ?? 0) / 1000)} kbps`)
-      .field("User Limit", readNum(target, "userLimit") ? num(readNum(target, "userLimit")) : "Unlimited")
-      .field("Region", str(readStr(target, "rtcRegion") ?? "Automatic"))
-      .field("Video Quality", quality !== undefined ? enumName(VideoQualityMode, quality) : "N/A")
-      .field("Members Inside", num(cacheSize(target, "members")));
+      .field("Bitrate", `${Math.round(target.bitrate / 1000)} kbps`)
+      .field("User Limit", userLimit > 0 ? num(userLimit) : "Unlimited")
+      .field("Region", str(target.rtcRegion ?? "Automatic"))
+      .field(
+        "Video Quality",
+        target.videoQualityMode !== null ? enumName(VideoQualityMode, target.videoQualityMode) : "N/A"
+      )
+      .field("Members Inside", num(target.members.size));
   }
 
-  // Threads
-  if ("archived" in target) {
-    const rawAppliedTags = read(target, "appliedTags");
-    const appliedTags =
-      isUnknownArray(rawAppliedTags) ? rawAppliedTags.filter((tag): tag is string => typeof tag === "string") : [];
-
+  if (target.isThread()) {
     report
       .section("Thread")
-      .field("Archived", yn(readBool(target, "archived")))
-      .field("Locked", yn(readBool(target, "locked")))
-      .field("Owner ID", str(readStr(target, "ownerId")))
-      .field("Auto-Archive", archiveMinutes(readNum(target, "autoArchiveDuration")))
-      .field("Archived At", date(readNum(target, "archiveTimestamp")))
-      .field("Messages", num(readNum(target, "messageCount")))
-      .field("Total Sent", num(readNum(target, "totalMessageSent")))
-      .field("Members", num(readNum(target, "memberCount")))
-      .field("Invitable", yn(readBool(target, "invitable")))
-      .field("Applied Tags", list(appliedTags));
+      .field("Archived", yn(target.archived))
+      .field("Locked", yn(target.locked))
+      .field("Owner ID", str(target.ownerId))
+      .field("Auto-Archive", archiveMinutes(target.autoArchiveDuration ?? undefined))
+      .field("Archived At", date(target.archiveTimestamp))
+      .field("Messages", num(target.messageCount))
+      .field("Total Sent", num(target.totalMessageSent))
+      .field("Members", num(target.memberCount))
+      .field("Invitable", yn(target.invitable))
+      .field("Applied Tags", list(target.appliedTags));
   }
 
-  // Forum / media channels
-  const tags = read(target, "availableTags");
-  if (isUnknownArray(tags)) {
-    const layout = readNum(target, "defaultForumLayout");
-    const sort = readNum(target, "defaultSortOrder");
-    const reaction = read(target, "defaultReactionEmoji");
-
+  if (target.type === ChannelType.GuildForum || target.type === ChannelType.GuildMedia) {
     report
       .section("Forum")
-      .field("Tags", list(tags.map((t) => str(readStr(t, "name")))))
-      .field("Default Layout", layout !== undefined ? enumName(ForumLayoutType, layout) : "N/A")
-      .field("Default Sort", sort !== undefined ? enumName(SortOrderType, sort) : "N/A")
-      .field("Default Reaction", reaction ? str(readStr(reaction, "name") ?? readStr(reaction, "id")) : "None")
-      .field("Thread Slowmode", slowmode(readNum(target, "defaultThreadRateLimitPerUser")));
+      .field("Tags", list(target.availableTags.map((t) => t.name)))
+      .field(
+        "Default Layout",
+        "defaultForumLayout" in target ? enumName(ForumLayoutType, target.defaultForumLayout) : "N/A"
+      )
+      .field(
+        "Default Sort",
+        target.defaultSortOrder !== null ? enumName(SortOrderType, target.defaultSortOrder) : "N/A"
+      )
+      .field(
+        "Default Reaction",
+        target.defaultReactionEmoji ? str(target.defaultReactionEmoji.name ?? target.defaultReactionEmoji.id) : "None"
+      )
+      .field("Thread Slowmode", slowmode(target.defaultThreadRateLimitPerUser ?? undefined));
   }
 
-  // DMs
-  const recipient = read(target, "recipient");
-  if (recipient) {
-    report
-      .section("Direct Message")
-      .field("Recipient", `${str(readStr(recipient, "username"))} (${str(readStr(recipient, "id"))})`);
+  if (target.type === ChannelType.DM && target.recipient) {
+    report.section("Direct Message").field("Recipient", `${target.recipient.username} (${target.recipient.id})`);
   }
 
-  // Caches and permissions (only meaningful for channels we have cached data for)
   report
     .section("Cache")
     .field("Messages Cached", num(cacheSize(target, "messages")))
@@ -140,36 +125,36 @@ export const channel = async (client: Client, ctx: Context, input: string | unde
 
   report.section("Bot Permissions").field("In This Channel", botPermissions(client, target));
 
-  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
-};
-
-/** Channel flag names (pinned thread, require tag...) if the channel has any. */
-function channelFlags(target: unknown): string[] {
-  const bitfield = read(target, "flags");
-  const toArray = read(bitfield, "toArray");
-  return typeof toArray === "function" ? (toArray.call(bitfield) as string[]) : [];
+  await sendReport(ctx, report, client.token);
 }
 
-/** 0 -> "Off", 90 -> "1m 30s" */
+function channelFlags(target: Channel): string[] {
+  const bitfield = read(target, "flags");
+  const toArray = read(bitfield, "toArray");
+  if (typeof toArray !== "function") return [];
+
+  const result: unknown = toArray.call(bitfield);
+  if (!isUnknownArray(result)) return [];
+  return result.filter((item): item is string => typeof item === "string");
+}
+
 function slowmode(seconds: number | undefined): string {
   if (seconds === undefined) return "N/A";
   return seconds === 0 ? "Off" : duration(seconds * 1000);
 }
 
-/** Thread auto-archive values are minutes: 60, 1440, 4320, 10080. */
 function archiveMinutes(minutes: number | undefined): string {
   if (minutes === undefined) return "N/A";
   return duration(minutes * 60_000);
 }
 
-/** What the bot itself is allowed to do in this channel. */
 function botPermissions(client: Client, target: Channel): string {
   if (target.isDMBased() || !client.user) return "N/A";
 
   try {
-    const perms = target.permissionsFor(client.user);
-    const names = perms?.toArray() ?? [];
-    return names.length ? `${names.length} (${flags(names, 40)})` : "None / not visible";
+    const permissions = target.permissionsFor(client.user);
+    const names = permissions?.toArray() ?? [];
+    return names.length > 0 ? `${names.length} (${flags(names, 40)})` : "None / not visible";
   } catch {
     return "N/A";
   }

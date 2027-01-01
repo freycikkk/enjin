@@ -1,37 +1,31 @@
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
-import { replyNotice, targetAuthorId } from "../utils/ui.js";
+import { getAuthorId } from "../core/context.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
+import { fetchUser } from "../utils/discordLookup.js";
 import { date, flags, hex, str, yn } from "../utils/format.js";
 import { parseSnowflake, snowflakeTime } from "../utils/snowflake.js";
 
-import type { Client, User } from "discord.js";
-import type { Context } from "../interface/Context.js";
+import type { Context } from "../core/context.js";
+import type { Client } from "discord.js";
 
 /**
  * `user [id]`
- *
- * Shows a Discord user fetched straight from the API. With no id it shows
- * whoever ran the command. Accepts raw ids and `<@id>` mentions.
- *
- * This is account level info only. For guild specific info (roles, join date,
- * nickname...) use the `member` command.
+ * Fetches full account-level Discord user info (including banner and accent color).
  */
-export const user = async (client: Client, ctx: Context, input: string | undefined) => {
+export async function user(client: Client, ctx: Context, input: string | undefined): Promise<void> {
   const trimmed = input?.trim();
   const parsed = parseSnowflake(trimmed);
   if (trimmed && !parsed) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Invalid user id.");
+    await replyNotice(ctx, "[ Enjin ] Invalid user id.");
     return;
   }
 
-  const id = parsed ?? targetAuthorId(ctx);
+  const id = parsed ?? getAuthorId(ctx);
+  const target = await fetchUser(client, id, true);
 
-  let target: User;
-  try {
-    // force: true skips the cache so banner and accent colour are included.
-    target = await client.users.fetch(id, { force: true });
-  } catch {
-    await replyNotice(ctx, ctx.builder, `[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
+  if (!target) {
+    await replyNotice(ctx, `[ Enjin ] User not found.\nID created: ${date(snowflakeTime(id))}`);
     return;
   }
 
@@ -46,15 +40,13 @@ export const user = async (client: Client, ctx: Context, input: string | undefin
     .field("System", yn(target.system))
     .field("Mention", `<@${target.id}>`)
     .field("Is This Bot", yn(client.user?.id === target.id))
-
     .section("Appearance")
     .field("Avatar", target.displayAvatarURL({ size: 1024 }))
     .field("Custom Avatar", yn(target.avatar !== null))
     .field("Banner", str(target.bannerURL({ size: 1024 })))
     .field("Accent Colour", hex(target.accentColor))
-
     .section("Badges")
     .field("Public Flags", flags(target.flags?.toArray() ?? []));
 
-  await sendReport(ctx, report, ctx.secrets, client.token, ctx.builder);
-};
+  await sendReport(ctx, report, client.token);
+}

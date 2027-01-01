@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["dist/**", ".test-dist/**", "coverage/**", "node_modules/**", "graphify-out/**", ".agents/**"],
+  "plugins": ["typescript"],
+  "rules": {
+    "eqeqeq": "error",
+    "no-unused-expressions": "off",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unused-vars": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/commands/shard.ts", "src/utils/eval.ts"],
+      "rules": {
+        "no-eval": "off"
+      }
+    }
+  ]
+}

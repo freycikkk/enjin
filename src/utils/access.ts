@@ -1,11 +1,7 @@
 /**
- * Safe property readers.
- *
- * discord.js has many channel / guild classes and each one only has a few of
- * the properties we want to show (topic, bitrate, userLimit, ...). Instead of
- * writing a giant type-guard ladder, these helpers read a key if it exists and
- * hand back `undefined` when it doesn't. Report code then just skips what is
- * missing.
+ * Minimal safe property readers for union/partial Discord.js structures
+ * (such as `Invite.channel`, `Invite.targetApplication`, and `process.features`).
+ * Prefer native discord.js type guards whenever available.
  */
 
 function isRecord(obj: unknown): obj is Record<string, unknown> {
@@ -20,8 +16,10 @@ export function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
+/** Reads a property from an object record, rejecting prototype-pollution keys. */
 export function read(obj: unknown, key: string): unknown {
   if (!isRecord(obj)) return undefined;
+  if (key === "__proto__" || key === "constructor" || key === "prototype") return undefined;
   return obj[key];
 }
 
@@ -32,7 +30,7 @@ export function readStr(obj: unknown, key: string): string | undefined {
 
 export function readNum(obj: unknown, key: string): number | undefined {
   const value = read(obj, key);
-  return typeof value === "number" ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function readBool(obj: unknown, key: string): boolean | undefined {
@@ -40,7 +38,7 @@ export function readBool(obj: unknown, key: string): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
-/** Size of a `.cache` collection hanging off `obj[key]`, e.g. cacheSize(channel, "messages"). */
+/** Returns `.cache.size` of a manager property on `obj`, if present. */
 export function cacheSize(obj: unknown, key: string): number | undefined {
   const manager = read(obj, key);
   const cache = read(manager, "cache");

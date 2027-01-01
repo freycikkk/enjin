@@ -1,14 +1,12 @@
 /**
- * Small formatting helpers shared by the info commands (guild, user, memory...).
- *
- * Everything here returns plain strings. We deliberately avoid Discord's
- * `<t:123:R>` timestamps because the reports are sent inside code blocks,
- * where Discord does not render them.
+ * Plain-text formatting helpers shared across commands and reports.
+ * Avoids Discord `<t:...>` markup because reports render inside code blocks.
  */
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
-/** 1536 -> "1.50 KB". Handles negatives and non-finite numbers. */
+/** Formats a byte count into `"1.50 KB"`. Handles negatives and non-finite numbers. */
 export function bytes(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "N/A";
 
@@ -21,23 +19,29 @@ export function bytes(value: number | null | undefined): string {
     unit++;
   }
 
-  // Plain bytes never need decimals.
   return `${sign}${unit === 0 ? size : size.toFixed(2)} ${UNITS[unit]}`;
 }
 
-/** 1234567 -> "1,234,567" */
+/** Formats a number or bigint with thousands separators (`"1,234,567"`). */
 export function num(value: number | bigint | null | undefined): string {
   if (value === null || value === undefined) return "N/A";
+  if (typeof value === "number" && !Number.isFinite(value)) return "N/A";
   return value.toLocaleString("en-US");
 }
 
-/** true -> "Yes", false -> "No", null/undefined -> "N/A" */
+/** Formats a boolean as `"Yes"`, `"No"`, or `"N/A"`. */
 export function yn(value: boolean | null | undefined): string {
   if (value === null || value === undefined) return "N/A";
   return value ? "Yes" : "No";
 }
 
-/** Turns a millisecond span into "2d 3h 4m 5s". Skips leading zero units. */
+/** Formats `part` as a percentage of `total`, returning `"N/A"` when `total <= 0`. */
+export function percent(part: number, total: number, decimals = 1): string {
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return "N/A";
+  return `${((part / total) * 100).toFixed(decimals)}%`;
+}
+
+/** Formats a duration in milliseconds as `"2d 3h 4m 5s"`. */
 export function duration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "N/A";
 
@@ -56,64 +60,73 @@ export function duration(ms: number): string {
   return parts.join(" ");
 }
 
-/** Rough age for long spans: "3y 41d" for old things, the exact duration for anything under a year. */
+/** Formats an execution duration in ms as `"12.3 ms"` or `"1.45 s"`. */
+export function formatDurationMs(durationMs: number | undefined): string | undefined {
+  if (durationMs === undefined || !Number.isFinite(durationMs)) return undefined;
+  return durationMs < 1000 ? `${durationMs.toFixed(1)} ms` : `${(durationMs / 1000).toFixed(2)} s`;
+}
+
+/** Formats a nanosecond measurement as `"1.23 ms"`. */
+export function formatNsToMs(ns: number): string {
+  if (!Number.isFinite(ns)) return "N/A";
+  return `${(ns / 1e6).toFixed(2)} ms`;
+}
+
 function approx(ms: number): string {
   const days = Math.floor(ms / 86_400_000);
   if (days < 365) return duration(ms);
   return `${Math.floor(days / 365)}y ${days % 365}d`;
 }
 
-/** "2024-05-01 12:30:00 UTC (3y 41d ago, or "2h 5m 1s ago" if under a year)". Accepts a Date or ms timestamp. */
+/** Formats a `Date` or ms timestamp as `"2024-05-01 12:30:00 UTC (3y 41d ago)"`. */
 export function date(value: Date | number | null | undefined): string {
   if (value === null || value === undefined) return "N/A";
 
   const ms = value instanceof Date ? value.getTime() : value;
-  if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return "N/A";
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return "N/A";
 
   const iso = new Date(ms).toISOString().replace("T", " ").slice(0, 19);
   const diff = Date.now() - ms;
-
-  // Future dates (e.g. an invite expiry) read better as "in ...".
   const rel = diff >= 0 ? `${approx(diff)} ago` : `in ${approx(-diff)}`;
   return `${iso} UTC (${rel})`;
 }
 
-/** Joins a list, cutting it off after `max` items: "a, b, c (+12 more)". */
+/** Joins items with a cap: `"a, b, c (+12 more)"`. */
 export function list(items: readonly (string | number)[], max = 15): string {
   if (!items.length) return "None";
   const shown = items.slice(0, max).join(", ");
   return items.length > max ? `${shown} (+${items.length - max} more)` : shown;
 }
 
-/** Alias of `list` with a bigger default limit, used for permission and feature flag names. */
+/** Alias of `list` with a higher default cap for flags and permission lists. */
 export function flags(items: readonly string[], max = 30): string {
   return list(items, max);
 }
 
-/** Returns the value as text, or "None" for null/undefined/empty strings. */
+/** Returns string representation, or `"None"` for nullish / empty strings. */
 export function str(value: unknown): string {
   if (value === null || value === undefined || value === "") return "None";
   return String(value);
 }
 
-/** Cuts long text (topics, descriptions) and flattens newlines so a field stays on one line. */
+/** Collapses whitespace and truncates text to at most `max` characters. */
 export function clip(value: string | null | undefined, max = 200): string {
   if (!value) return "None";
   const flat = value.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+  if (flat.length <= max) return flat;
+  if (max <= 3) return flat.slice(0, Math.max(0, max));
+  return `${flat.slice(0, max - 3)}...`;
 }
 
-/**
- * Turns a numeric enum value into its name, e.g. enumName(ChannelType, 0) -> "GuildText".
- * Falls back to the raw number when the value isn't in the enum.
- */
-export function enumName(enumObject: Record<number, string>, value: number | null | undefined): string {
+/** Resolves a numeric enum value to its label, falling back to the raw number. */
+export function enumName(enumObject: Readonly<Record<number, string>>, value: number | null | undefined): string {
   if (value === null || value === undefined) return "N/A";
   return enumObject[value] ?? String(value);
 }
 
-/** 0x5865f2 -> "#5865F2" */
+/** Formats a numeric RGB color (`0x5865f2`) as `"#5865F2"`. */
 export function hex(color: number | null | undefined): string {
-  if (color === null || color === undefined) return "None";
-  return `#${color.toString(16).padStart(6, "0").toUpperCase()}`;
+  if (color === null || color === undefined || !Number.isFinite(color)) return "None";
+  const masked = Math.trunc(color) & 0xffffff;
+  return `#${masked.toString(16).padStart(6, "0").toUpperCase()}`;
 }

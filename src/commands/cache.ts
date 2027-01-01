@@ -1,12 +1,12 @@
+import { broadcastEvalAll } from "../core/sharding.js";
+import { InfoReport } from "../reports/InfoReport.js";
+import { sendReport } from "../ui/responder.js";
 import { list, num } from "../utils/format.js";
-import { sendReport } from "../utils/respond.js";
-import { InfoReport } from "../class/InfoReport.js";
 
+import type { Context } from "../core/context.js";
 import type { Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
-import type { EngineClient } from "../interface/EnjinClient.js";
 
-/** Every number the cache report shows. One of these exists per shard / cluster. */
+/** Every numeric counter collected per shard. */
 interface CacheCounts {
   guilds: number;
   users: number;
@@ -30,12 +30,32 @@ interface CacheCounts {
   reactions: number;
 }
 
+const CACHE_KEYS: readonly (keyof CacheCounts)[] = [
+  "guilds",
+  "users",
+  "channels",
+  "emojis",
+  "threads",
+  "dmChannels",
+  "commands",
+  "voiceAdapters",
+  "members",
+  "roles",
+  "stickers",
+  "presences",
+  "voiceStates",
+  "invites",
+  "bans",
+  "scheduledEvents",
+  "stageInstances",
+  "autoModRules",
+  "messages",
+  "reactions",
+];
+
 /**
- * Walks the whole client cache and counts it.
- *
- * IMPORTANT: this must stay 100% self contained (no imports, no outside
- * helpers). When the bot is sharded it is converted to text and sent to the
- * other shards through `broadcastEval`, where nothing from this file exists.
+ * SERIALIZED via `broadcastEval`: MUST remain 100% self-contained
+ * (no imports, no outer module closures).
  */
 const collectCounts = (client: Client): CacheCounts => {
   const counts = {
@@ -61,7 +81,6 @@ const collectCounts = (client: Client): CacheCounts => {
     reactions: 0,
   };
 
-  // Everything that is stored per guild.
   for (const guild of client.guilds.cache.values()) {
     counts.members += guild.members.cache.size;
     counts.roles += guild.roles.cache.size;
@@ -75,7 +94,6 @@ const collectCounts = (client: Client): CacheCounts => {
     counts.autoModRules += guild.autoModerationRules.cache.size;
   }
 
-  // Everything that is stored per channel (threads, DMs, messages and their reactions).
   for (const channel of client.channels.cache.values()) {
     if (channel.isThread()) counts.threads++;
     if (channel.isDMBased()) counts.dmChannels++;
@@ -89,9 +107,8 @@ const collectCounts = (client: Client): CacheCounts => {
   return counts;
 };
 
-/** Adds up a list of per-shard counts into one total. */
-function sum(all: CacheCounts[]): CacheCounts {
-  const total: CacheCounts = {
+function createEmptyCounts(): CacheCounts {
+  return {
     guilds: 0,
     users: 0,
     channels: 0,
@@ -113,61 +130,27 @@ function sum(all: CacheCounts[]): CacheCounts {
     messages: 0,
     reactions: 0,
   };
+}
 
+function sumCounts(all: readonly CacheCounts[]): CacheCounts {
+  const total = createEmptyCounts();
   for (const item of all) {
-    total.guilds += item.guilds;
-    total.users += item.users;
-    total.channels += item.channels;
-    total.emojis += item.emojis;
-    total.threads += item.threads;
-    total.dmChannels += item.dmChannels;
-    total.commands += item.commands;
-    total.voiceAdapters += item.voiceAdapters;
-    total.members += item.members;
-    total.roles += item.roles;
-    total.stickers += item.stickers;
-    total.presences += item.presences;
-    total.voiceStates += item.voiceStates;
-    total.invites += item.invites;
-    total.bans += item.bans;
-    total.scheduledEvents += item.scheduledEvents;
-    total.stageInstances += item.stageInstances;
-    total.autoModRules += item.autoModRules;
-    total.messages += item.messages;
-    total.reactions += item.reactions;
+    for (const key of CACHE_KEYS) {
+      total[key] += item[key];
+    }
   }
-
   return total;
 }
 
-/** Total count of cached objects in one CacheCounts snapshot. */
-function countTotal(c: CacheCounts): number {
-  return (
-    c.guilds
-    + c.users
-    + c.channels
-    + c.emojis
-    + c.threads
-    + c.dmChannels
-    + c.commands
-    + c.voiceAdapters
-    + c.members
-    + c.roles
-    + c.stickers
-    + c.presences
-    + c.voiceStates
-    + c.invites
-    + c.bans
-    + c.scheduledEvents
-    + c.stageInstances
-    + c.autoModRules
-    + c.messages
-    + c.reactions
-  );
+function countTotal(counts: CacheCounts): number {
+  let sum = 0;
+  for (const key of CACHE_KEYS) {
+    sum += counts[key];
+  }
+  return sum;
 }
 
-/** Adds the count rows to a report section. Reused for the local and the global view. */
-function addCounts(report: InfoReport, c: CacheCounts) {
+function addCounts(report: InfoReport, c: CacheCounts): void {
   const total = countTotal(c);
 
   report
@@ -180,7 +163,6 @@ function addCounts(report: InfoReport, c: CacheCounts) {
     .field("Emojis", num(c.emojis))
     .field("Application Commands", num(c.commands))
     .field("Voice Adapters", num(c.voiceAdapters))
-
     .section("Guild Caches (all guilds combined)")
     .field("Members", num(c.members))
     .field("Roles", num(c.roles))
@@ -192,11 +174,9 @@ function addCounts(report: InfoReport, c: CacheCounts) {
     .field("Scheduled Events", num(c.scheduledEvents))
     .field("Stage Instances", num(c.stageInstances))
     .field("AutoMod Rules", num(c.autoModRules))
-
     .section("Message Caches")
     .field("Messages", num(c.messages))
     .field("Reactions", num(c.reactions))
-
     .section("Summary")
     .field("Total Cached Objects", num(total))
     .field("Avg Members / Guild", c.guilds ? (c.members / c.guilds).toFixed(1) : "N/A")
@@ -204,14 +184,11 @@ function addCounts(report: InfoReport, c: CacheCounts) {
 }
 
 async function buildCacheReport(client: Client): Promise<InfoReport> {
-  const meta = (client as EngineClient).__Enjin;
-
   const local = collectCounts(client);
-
   const report = new InfoReport("Cache Report");
+
   addCounts(report, local);
 
-  // The five guilds holding the most cached members: the usual memory hogs.
   const biggest = [...client.guilds.cache.values()]
     .sort((a, b) => b.members.cache.size - a.members.cache.size)
     .slice(0, 5)
@@ -220,38 +197,37 @@ async function buildCacheReport(client: Client): Promise<InfoReport> {
   report
     .section("Biggest Member Caches")
     .field("Top 5", list(biggest, 5))
-
     .section("Cache Settings")
     .field("Sweepers Configured", list(Object.keys(client.options.sweepers ?? {})));
 
-  // Combine every shard / cluster when sharding is in use.
-  const unit = meta?.shardType === "hybrid" ? "Cluster" : "Shard";
+  const unit = "Shard";
   try {
-    let all: CacheCounts[] | null = null;
+    const all = await broadcastEvalAll<CacheCounts>(client, collectCounts);
+    if (all) {
+      // Preserve original shard indices even if an entry returned null/undefined.
+      const indexed = all
+        .map((entry, idx) => ({ idx, entry }))
+        .filter((pair): pair is { idx: number; entry: CacheCounts } => Boolean(pair.entry));
 
-    if (meta?.cluster) all = await meta.cluster.broadcastEval(collectCounts);
-    else if (client.shard) all = await client.shard.broadcastEval(collectCounts);
+      if (indexed.length > 1) {
+        const total = sumCounts(indexed.map((pair) => pair.entry));
+        report
+          .section(`All ${unit}s Combined`)
+          .field("Guilds", num(total.guilds))
+          .field("Users", num(total.users))
+          .field("Channels", num(total.channels))
+          .field("Members", num(total.members))
+          .field("Messages", num(total.messages))
+          .field("Reactions", num(total.reactions));
 
-    const valid = all?.filter((c): c is CacheCounts => Boolean(c)) ?? [];
-
-    if (valid.length > 1) {
-      report.section(`All ${unit}s Combined`);
-      const total = sum(valid);
-      report
-        .field("Guilds", num(total.guilds))
-        .field("Users", num(total.users))
-        .field("Channels", num(total.channels))
-        .field("Members", num(total.members))
-        .field("Messages", num(total.messages))
-        .field("Reactions", num(total.reactions));
-
-      report.section(`Per ${unit}`);
-      valid.forEach((c, i) => {
-        report.field(
-          `${unit} #${i}`,
-          `${num(c.guilds)} guilds | ${num(c.users)} users | ${num(c.members)} members | ${num(c.messages)} msgs`
-        );
-      });
+        report.section(`Per ${unit}`);
+        for (const { idx, entry } of indexed) {
+          report.field(
+            `${unit} #${idx}`,
+            `${num(entry.guilds)} guilds | ${num(entry.users)} users | ${num(entry.members)} members | ${num(entry.messages)} msgs`
+          );
+        }
+      }
     }
   } catch (err: unknown) {
     report.section(`All ${unit}s Combined`).field("Error", err instanceof Error ? err.message : String(err));
@@ -262,19 +238,11 @@ async function buildCacheReport(client: Client): Promise<InfoReport> {
 
 /**
  * `cache`
- *
- * Counts everything the client has cached: guilds, users, channels, members,
- * roles, messages, reactions and more. Useful to see where memory goes and
- * whether your sweepers / cache limits are doing their job.
- *
- * When the bot is sharded you also get the combined total of all shards or
- * clusters plus a small row for each one.
+ * Counts cached Discord objects locally and, when sharded, combined across shards.
  */
-export const cache = async (client: Client, ctx: Context) => {
+export async function cache(client: Client, ctx: Context): Promise<void> {
   const report = await buildCacheReport(client);
-
-  await sendReport(ctx, report, ctx.secrets, client.token, {
-    ...(ctx.builder ? { builder: ctx.builder } : {}),
+  await sendReport(ctx, report, client.token, {
     onRefresh: () => buildCacheReport(client),
   });
-};
+}

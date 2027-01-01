@@ -1,16 +1,16 @@
-import { replyNotice } from "../utils/ui.js";
-import { sendResult } from "../utils/respond.js";
-import { CodeBlock } from "../utils/codeBlock.js";
-import { parseEvalFlags } from "../utils/evalFlags.js";
 import util from "node:util";
+import { broadcastEvalWithContext, getShardInfo } from "../core/sharding.js";
+import { DEFAULT_INSPECT_OPTIONS, sendResult } from "../ui/responder.js";
+import { replyNotice } from "../ui/transport.js";
+import { parseEvalInput } from "../utils/eval.js";
 
+import type { Context } from "../core/context.js";
 import type { Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
-import type { EngineClient } from "../interface/EnjinClient.js";
 
-// util.inspect settings: show everything, one property per line.
-const INSPECT_OPTIONS = { depth: Infinity, maxArrayLength: Infinity, breakLength: 80, compact: false } as const;
-
+/**
+ * SERIALIZED via `broadcastEval`: MUST remain 100% self-contained
+ * (no imports, no outer module closures).
+ */
 const evalOnShard = async (client: Client, code: string): Promise<unknown> => {
   void client;
   let fn: () => Promise<unknown>;
@@ -34,69 +34,52 @@ function isNestedArray(values: unknown[]): values is unknown[][] {
 }
 
 /**
- * `shard <code>`  (alias: `cluster`)
- * Runs the code on EVERY shard / cluster with `broadcastEval` and shows each
- * result, plus a TOTAL on top. Numbers are summed and arrays are merged.
- *
- * The code gets `client` (the one of that shard) and can be an expression
- * (e.g. `client.guilds.cache.size`) or statements with `return`.
+ * `shard <code>`
+ * Evaluates code across every shard via `broadcastEval` and prints
+ * a combined TOTAL (numbers summed, arrays flattened) plus each shard result.
  */
-export const shard = async (client: Client, ctx: Context, rawCode: string | undefined) => {
+export async function shard(client: Client, ctx: Context, rawCode: string | undefined): Promise<void> {
   if (!rawCode?.trim()) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
+    await replyNotice(ctx, "[ Enjin ] Missing code to execute.");
     return;
   }
 
-  const engineClient = client as EngineClient;
-  const meta = engineClient.__Enjin;
-
-  // No sharding in use, there is nobody to broadcast to.
-  if (!meta || meta.shardType === "none") {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Shard manager not found.");
+  const info = getShardInfo(client);
+  if (info.shardType === "none") {
+    await replyNotice(ctx, "[ Enjin ] Shard manager not found.");
     return;
   }
 
-  const { code: rawBody, depth, json, silent, file } = parseEvalFlags(rawCode);
-  const parsed = CodeBlock.parse(rawBody);
-  const code = (parsed?.content ?? rawBody).trim();
-  if (!code) {
-    await replyNotice(ctx, ctx.builder, "[ Enjin ] Missing code to execute.");
+  const { body, depth, json, silent, file } = parseEvalInput(rawCode);
+  if (!body) {
+    await replyNotice(ctx, "[ Enjin ] Missing code to execute.");
     return;
   }
 
   const started = performance.now();
 
   try {
-    let results: unknown[];
-
-    // The two sharding libraries have different APIs for the same thing.
-    if (meta.shardType === "hybrid") {
-      if (!meta.cluster) throw new Error("[ Enjin ] Cluster manager not ready.");
-      results = await meta.cluster.broadcastEval(evalOnShard, { context: code });
-    } else {
-      if (!client.shard) throw new Error("[ Enjin ] Shard manager not ready.");
-      results = await client.shard.broadcastEval(evalOnShard, { context: code });
+    const results = await broadcastEvalWithContext(client, evalOnShard, body);
+    if (results === null) {
+      await replyNotice(ctx, "[ Enjin ] Shard manager not found.");
+      return;
     }
 
     const durationMs = performance.now() - started;
     if (silent) return;
 
-    // Shards that returned nothing (undefined) are left out of the total.
     const valid = results.filter((v) => v !== undefined);
-
     let total: unknown = valid;
 
-    // All numbers -> add them. All arrays -> join them. Anything else is shown as a list.
-    if (valid.length && isNumberArray(valid)) {
+    if (valid.length > 0 && isNumberArray(valid)) {
       total = valid.reduce((a, b) => a + b, 0);
-    } else if (valid.length && isNestedArray(valid)) {
+    } else if (valid.length > 0 && isNestedArray(valid)) {
       total = valid.flat();
     }
 
     if (json) {
-      await sendResult(ctx, { total, results }, ctx.secrets, client.token, {
+      await sendResult(ctx, { total, results }, client.token, {
         lang: "json",
-        ...(ctx.builder ? { builder: ctx.builder } : {}),
         durationMs,
         ...(depth !== undefined ? { depth } : {}),
         json: true,
@@ -105,30 +88,24 @@ export const shard = async (client: Client, ctx: Context, rawCode: string | unde
       return;
     }
 
-    const inspectOpts = depth !== undefined ? { ...INSPECT_OPTIONS, depth } : INSPECT_OPTIONS;
-    const unit = meta.shardType === "hybrid" ? "CLUSTER" : "SHARD";
+    const inspectOpts = depth !== undefined ? { ...DEFAULT_INSPECT_OPTIONS, depth } : DEFAULT_INSPECT_OPTIONS;
+    const unit = "SHARD";
 
     const output = [
       "// TOTAL",
       util.inspect(total, inspectOpts),
       "",
-      ...results.map((value, index) => `// #${index} ${unit}\n` + util.inspect(value, inspectOpts)),
+      ...results.map((value, index) => `// #${index} ${unit}\n${util.inspect(value, inspectOpts)}`),
     ].join("\n\n");
 
-    await sendResult(ctx, output, ctx.secrets, client.token, {
-      lang: "js",
-      ...(ctx.builder ? { builder: ctx.builder } : {}),
-      durationMs,
-      file,
-    });
+    await sendResult(ctx, output, client.token, { lang: "js", durationMs, file });
   } catch (err: unknown) {
     const durationMs = performance.now() - started;
-    await sendResult(ctx, err, ctx.secrets, client.token, {
+    await sendResult(ctx, err, client.token, {
       lang: "js",
-      ...(ctx.builder ? { builder: ctx.builder } : {}),
       durationMs,
       ...(depth !== undefined ? { depth } : {}),
       file,
     });
   }
-};
+}

@@ -1,4 +1,6 @@
 dist/
+.test-dist/
+coverage/
 node_modules/
-
-package-lock.json
+graphify-out
+.agents

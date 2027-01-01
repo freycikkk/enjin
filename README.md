@@ -5,22 +5,20 @@ Enjin is an owner-only evaluation engine for Discord.js bots that provides a saf
 ## Features
 
 - JavaScript evaluation (`js`, `iife`) with eval flags (`--depth=N`, `--json`, `--silent`, `--file`) and execution timing
-- Shell command execution (PowerShell, Bash, Zsh)
-- HTTP requests (`curl`)
-- File inspection (`cat`)
-- Round-trip latency (`rtt`)
-- Shard and cluster inspection
+- Shell command execution (PowerShell, `cmd.exe`, Bash, Zsh) with live-updating output, process-tree termination on `Stop`/`Delete`, and a 60s hard timeout
+- SSRF-hardened HTTP requests (`curl`) with DNS pinning, redirect validation, overall deadline timeout, and 1 MB response cap
+- Sandboxed file inspection (`cat`) restricted to the bot's working directory (blocks traversal, null bytes, symlink escapes, and files over 1 MB)
+- Round-trip latency (`rtt`) probing Discord's gateway directly
+- Shard inspection (`shard`)
 - Detailed info on guilds, channels, users, members, roles, emojis, invites, messages, and channel permissions
-- Memory, cache and process reports with live `Refresh` controls
-- Automatic pagination (`First` / `Prev` / `Next` / `Last` / `Delete` / `Stop`), plus automatic file attachments for large outputs
+- Memory, cache, and process reports with live `Refresh` controls
+- Automatic pagination (`First` / `Prev` / `Next` / `Last` / `Delete` / `Stop`), plus automatic file attachments when outputs exceed 15 pages
 - File attachment input (text/code attachments on messages, replies, and slash commands)
-- Live-updating shell output
-- Slash command adapter (`Enjin.slashCommand()`, `enjin.runInteraction()`) for running without `MessageContent` intent
+- Slash command adapter (`Enjin.slashCommand()`, `enjin.runInteraction()`) for running without `MessageContent` intent (`ephemeral` defaults to `false`)
 - Run commands from a replied message, or when a message is edited
 - Three UI builder modes (`legacy`, `embed`, `container`)
 - Automatic sharding detection
   - Native `discord.js`
-  - `discord-hybrid-sharding`
   - Single process
 - Secret value redaction and optional `process.env` auto-redaction (`redactEnv`)
 
@@ -78,15 +76,13 @@ client.login(process.env.BOT_TOKEN);
 ### Running a command on a replied message
 
 If you trigger a command without inline input (or reply to a message) Enjin will fall back to the
-content of the message you replied to. This lets you reply to a message containing a code block /
-URL / file path and just run `!enjin js`, `!enjin curl`, etc. with no extra typing. Inline input, when
-provided, always takes priority over the replied-to message.
+content of the message you replied to (or its first text attachment). Inline input always takes priority.
 
 ### Reactions
 
 By default Enjin reacts with ✅ once a command has been detected, the author authorized, and the
-command finished running without throwing. Set `react: false` to disable this entirely, or
-`reactEmoji` to use a different emoji.
+command finished running without throwing (unknown engines do not react). Set `react: false` to disable
+this entirely, or `reactEmoji` to use a different emoji.
 
 ## Command Format
 
@@ -105,59 +101,36 @@ Example:
 
 ## Engines
 
-| Engine | Description |
-|--------|-------------|
-| `js` | JavaScript evaluation |
-| `iife` | JavaScript evaluation wrapped in its own async IIFE (supports top-level `return`/`await` and scoped declarations). A single expression (e.g. `client.guilds.cache.size`) is automatically returned even without `return`; multi-statement code still needs an explicit `return`. |
-| `shell` | Shell execution |
-| `curl` | HTTP requests |
-| `cat` | File inspection |
-| `rtt` | Round-trip latency |
-| `shard` | Shard and cluster information |
-| `guild` | Detailed guild info by id (falls back to the public preview for guilds the bot is not in) |
-| `channel` | Detailed channel / thread / forum / DM info by id, mention or link |
-| `emoji` | Custom emoji (cached, application or CDN lookup) or unicode emoji code points |
-| `invite` | Invite lookup by code or link, without joining |
-| `user` | Full user info fetched from the API, by id or mention |
-| `member` | Guild specific info for a user: `member <guildId> <userId>` (roles, join date, permissions, voice, presence) |
-| `role` | Role info by id or mention |
-| `message` | Detailed message info by id, `<channelId> <messageId>`, link, or replied message |
-| `perms` | Effective channel permissions and overwrite diffs: `perms [channel] [user \| role]` |
-| `memory` | Very detailed memory report (RSS, V8 heap, heap spaces, system memory) |
-| `cache` | Count of everything in the client cache, combined across shards when sharded |
-| `process` | Detailed report of the running Node process |
-
-### Info engines
-
-```text
-!enjin guild 123456789012345678       (no id = current guild)
-!enjin channel #general               (no id = current channel)
-!enjin user @someone                  (no id = yourself)
-!enjin member <guildId> <userId>
-!enjin role @Moderators
-!enjin message https://discord.com/channels/123/456/789
-!enjin perms #general @someone
-!enjin emoji <:name:123456789012345678>
-!enjin emoji 🔥
-!enjin invite discord.gg/abc123
-!enjin memory
-!enjin cache
-!enjin process
-```
-
-Short aliases: `server` (guild), `mem` (memory), `proc` (process).
-
-Notes:
-
-- `role` can only find roles in guilds cached by the current shard, because Discord has no "get role by id" endpoint.
-- Environment variables are never printed by `process`, only their count.
-- All reports go through secret redaction and are paginated like every other output.
+| Engine | Aliases | Description |
+|--------|---------|-------------|
+| `help` | — | Lists all built-in engine names |
+| `js` | `javascript` | JavaScript evaluation (`client`, `ctx`, `message` in scope) |
+| `iife` | — | Async IIFE evaluation (top-level `return`/`await`, auto-returns single expressions) |
+| `shell` | `sh`, `bash`, `ps`, `powershell`, `zsh`, `exec` | Shell execution with live-updating output (60s timeout) |
+| `curl` | — | SSRF-hardened HTTP(S) GET request (1 MB limit, DNS pinning) |
+| `cat` | — | CWD-sandboxed text file inspection (1 MB limit) |
+| `rtt` | — | Round-trip gateway latency (5 probes) |
+| `shard` | — | Evaluate code across all shards |
+| `guild` | `server` | Detailed guild info by id (falls back to public preview) |
+| `channel` | — | Detailed channel / thread / forum / DM info by id, mention, or link |
+| `emoji` | — | Custom emoji (cached, application, or CDN lookup) or Unicode code points |
+| `invite` | — | Invite lookup by code or link without joining |
+| `user` | — | Full user info fetched from the API by id or mention |
+| `member` | — | Guild-specific member info: `member <guildId> <userId>` |
+| `role` | — | Role info by id or mention (cached guilds) |
+| `message` | `msg` | Message info by id, `<channelId> <messageId>`, link, or replied message |
+| `perms` | `permissions` | Effective channel permissions and overwrite diffs: `perms [channel] [user \| role]` |
+| `memory` | `mem` | Memory report (RSS, V8 heap, heap spaces, system memory) |
+| `cache` | — | Client cache counts, combined across shards when sharded |
+| `process` | `proc` | Node.js process, event loop, resource, and client report |
 
 ## Security
 
-- Owner-only execution
+- Owner-only execution (webhooks are always ignored)
 - No postinstall scripts
-- Automatic secret redaction
+- Automatic bot-token and secret redaction (plus optional `redactEnv`)
+- SSRF protection with DNS-pinned sockets and IPv4/IPv6 private-range blocking
+- Path traversal and symlink escape protection in `cat`
 
 ## License
 

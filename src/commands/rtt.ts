@@ -1,27 +1,26 @@
-import { buildTextEditPayload, buildTextReplyPayload, sendContextReply } from "../utils/ui.js";
+import { buildTextEditPayload, buildTextReplyPayload, normalizeNoticeText } from "../ui/renderers.js";
+import { sendReply } from "../ui/transport.js";
 
+import type { Context } from "../core/context.js";
 import type { Client } from "discord.js";
-import type { Context } from "../interface/Context.js";
+
+const RTT_PROBE_COUNT = 5;
+const RTT_TIMEOUT_MS = 5_000;
+const GATEWAY_PROBE_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 
 /**
  * `rtt`
- * Measures the real round-trip time to Discord's gateway by opening a fresh
- * connection 5 times and timing how long the first message takes.
- * This is more honest than `client.ws.ping`, which is only the heartbeat latency.
+ * Measures true round-trip latency to Discord's gateway by opening 5 fresh
+ * WebSocket connections and timing each initial Hello frame.
  */
-export const rtt = async (client: Client, ctx: Context) => {
-  const builder = ctx.builder ?? "legacy";
-  const prefix = builder === "legacy" ? "[ Enjin ] " : "";
+export async function rtt(client: Client, ctx: Context): Promise<void> {
+  let output = `${normalizeNoticeText(ctx.builder, "[ Enjin ] Calculating round-trip time...")}\n`;
+  const statusMsg = await sendReply(ctx, buildTextReplyPayload(ctx.builder, "Gateway RTT", output));
 
-  let output = `${prefix}Calculating round-trip time...\n`;
-  const statusMsg = await sendContextReply(ctx, buildTextReplyPayload(builder, "Gateway RTT", output));
-
-  // Only successful readings go here, failed ones are skipped in the average.
   const latencies: number[] = [];
 
-  for (let i = 0; i <= 4; i++) {
+  for (let i = 0; i < RTT_PROBE_COUNT; i++) {
     const latency = await measureGatewayRTT();
-
     if (latency !== null) {
       latencies.push(latency);
       output += `\nReading ${i + 1}: ${latency}ms`;
@@ -30,37 +29,35 @@ export const rtt = async (client: Client, ctx: Context) => {
     }
   }
 
-  if (!latencies.length) {
-    await statusMsg.edit(buildTextEditPayload(builder, "Gateway RTT", `${output}\n\nAll readings failed.`));
+  if (latencies.length === 0) {
+    await statusMsg
+      .edit(buildTextEditPayload(ctx.builder, "Gateway RTT", `${output}\n\nAll readings failed.`))
+      .catch(() => {});
     return;
   }
 
-  // Average and standard deviation (how much the readings jump around).
   const avg = latencies.reduce((a, b) => a + b, 0) / latencies.length;
-
-  const stdDev = Math.sqrt(latencies.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / latencies.length);
+  const variance = latencies.reduce((sum, val) => sum + (val - avg) ** 2, 0) / latencies.length;
+  const stdDev = Math.sqrt(variance);
 
   output += `\n\nAverage Gateway RTT: ${avg.toFixed(2)}ms ± ${stdDev.toFixed(2)}ms`;
   output += `\nClient WS Ping: ${client.ws.ping >= 0 ? `${client.ws.ping}ms` : "N/A"}`;
 
-  await statusMsg.edit(buildTextEditPayload(builder, "Gateway RTT", output));
-};
+  await statusMsg.edit(buildTextEditPayload(ctx.builder, "Gateway RTT", output)).catch(() => {});
+}
 
-/**
- * Opens a websocket to the gateway and resolves with the ms until Discord
- * sends its first message (the Hello). Resolves null on error or after 5 seconds.
- */
 function measureGatewayRTT(): Promise<number | null> {
   return new Promise((resolve) => {
-    const ws = new WebSocket("wss://gateway.discord.gg/?v=10&encoding=json");
+    const ws = new WebSocket(GATEWAY_PROBE_URL);
     const start = performance.now();
     let settled = false;
 
-    const finish = (value: number | null) => {
+    const finish = (value: number | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       ws.removeEventListener("message", onMessage);
+      ws.removeEventListener("error", onError);
       try {
         ws.close();
       } catch {
@@ -69,10 +66,9 @@ function measureGatewayRTT(): Promise<number | null> {
       resolve(value);
     };
 
-    const onMessage = () => finish(Math.round(performance.now() - start));
-    const onError = () => finish(null);
-
-    const timeout = setTimeout(() => finish(null), 5_000);
+    const onMessage = (): void => finish(Math.round(performance.now() - start));
+    const onError = (): void => finish(null);
+    const timeout = setTimeout(() => finish(null), RTT_TIMEOUT_MS);
 
     ws.addEventListener("message", onMessage, { once: true });
     ws.addEventListener("error", onError);
